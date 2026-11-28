@@ -8,7 +8,7 @@ resident in VRAM, 128k context.
 - Base: Project Maya v1.1.44 @ `5d20b0e8` (MIT), converted with SYCLomatic (daily build 2026-09-28 for the two files
   dpct 2025.1 crashed on), built with icpx 2026.0 (JIT, `-fsycl`), oneMKL for the dense GEMMs, and the llama.cpp
   SYCL fork's grouped XMX GEMM for the prompt path's experts.
-- Status (2026-11-16): **live** (served through llama-swap every day since 2026-11-01). The live engine config,
+- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)). The live engine config,
   redacted, is [`configs/glm-maya-sycl-128k.json`](configs/glm-maya-sycl-128k.json); what changed since the first
   build is under [Live changes since 2026-11-12](#live-changes-since-2026-11-12).
 - Work: 2026-10-31 to 2026-11-01, 36 numbered fix rounds (`tools/maya_fixups*.py`), prepared with AI assistance.
@@ -53,6 +53,9 @@ Each passed a mixed server soak before it went live.
 | 2026-11-16 | ESIMD grouped expert GEMM (llama.cpp#31428) + IQ2_S loader (L12) | cold 45.8k / 115k -22% | [ESIMD GEMM](experiments/2026-11-15-esimd-grouped-gemm/) |
 | 2026-11-16 | XMX prompt indexer, `STRATA_GLM_DSA_XMX=1` (L5) | cold 115k -5.3% | [XMX indexer](experiments/2026-11-16-indexer-xmx/) |
 | 2026-11-16 | 64-wide ESIMD tiles (L14) | cold 115k -9.3%, logits byte for byte | [tile sweep](experiments/2026-11-16-esimd-tile-sweep/) |
+| 2026-11-19 | 16-lane aligned Q6_K mat-vec (`STRATA_GLM_MV_AL16=1`) | +0.5-0.7% decode; turned off again 2026-11-28 | [STATUS](../../STATUS.md) |
+| 2026-11-28 | DFlash2 drafter + pipelined verify window, split 13,24,35 (in place of MTP) | served +8%, code +22%, story -4% | [below](#dflash2-block-drafter-2026-11-28) |
+| 2026-11-28 | `STRATA_GLM_MV_AL16=0` | CLI -7% ms/tok, exact | [below](#dflash2-block-drafter-2026-11-28) |
 
 Now (CLI, cold, speculation off): 8k code 6.6 s, 32k 16.7 s, 115k 53.2-54.0 s; cold 45.8k through the proxy 21.5 s.
 Rejected the same week: dense projections on the ESIMD kernel (L13), tail skip (L15), 2048+ prompt chunks and the
@@ -136,6 +139,76 @@ SYCLomatic output that compiled but was wrong at run time:
 - oneMKL `gemm_batch` rejects cuBLAS's interleaved head strides (status 999 every layer): one gemm a head (fixups14).
 - `getenv` in hot loops (debug hooks, per-launch env checks) serialized four threads on the CRT lock (fixups32).
 
+### DFlash2 block drafter (2026-11-28)
+
+Maya upstream added DFlash2 block drafting for GLM with a pipelined verify window (project-maya PR #106). Its code was
+compiled into this port but had never run. The drafter is
+[incoai/GLM-5.3-Flash-DFlash2](https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2), converted to a Q8_0 GGUF
+(1.25 GB) with beellama.cpp's `convert_hf_to_gguf.py --target-model-dir <GLM config + tokenizer> --outtype q8_0`.
+Maya loads it on the last card: 5 layers, reading trunk layers 6, 15, 25, 34 and 43. The switch is
+`STRATA_GLM_DFLASH=<gguf>`, and then the MTP block is not loaded.
+
+Out of the box it was 2.3-2.8 s a token and its tokens left plain decode after 52. What it took:
+
+| Fix | Switch | Why |
+|---|---|---|
+| The window's parts (all but the tail) on queues in a SYCL context of their own card; hops by a host-memory flag and a device spin | `STRATA_GLM_WIN_QCTX=1` | the window's per-part threads all launched into the one shared Windows context |
+| The drafter's feature capture copied row by row | (built in with `WIN_QCTX`) | the 2D device-to-host copy into the drafter's staging never finished on a per-card queue: the spin hops hung |
+| The tail hop host-waits only the window's first token, spins for the drafts | `STRATA_GLM_WQ_TAIL_HOST=2` | a spinning kernel on the tail card delayed the drafter (draft 35 -> 14.8 ms a round) |
+| Recurrent (KDA) state replayed layer by layer at commit | `STRATA_GLM_WIN_REPLAY=0` | the batched replay changed rounding: tokens left plain decode after ~52 |
+| Layer split 13,24,35 (one layer more on the last card) | `--layer-split` | card 0 set the per-draft step; this split hurts MTP, so it is DFlash only. Other shifts ran out of VRAM |
+
+Results (tokens identical to plain decode in every pair, greedy and sampled with a seed):
+
+| Run | MTP (before) | DFlash2 |
+|---|---|---|
+| Served, 4 prompts x 2 reps, temp 0.7, overall | 44.9 tok/s | 48.6 |
+| Served: code / refactor / explain / story | 50 / 46.4 / 43.8 / 41.0 | 61 / 52.5 / 48.3 / 39.2 |
+| CLI greedy code, 256 tokens | 21.24 ms/tok | ~19.2 |
+| CLI greedy raw-source prose | 21.3 ms/tok | 26.7 |
+
+DFlash wins on code and loses a little on story prose: the drafter's confidence is calibrated (0.80 -> ~75% kept),
+prose is just harder to draft. A round is the anchor (~35 ms through 4 cards) plus ~9.8 ms a draft, the slowest
+card's per-token time.
+
+Then, same day: a device timeline (PTI) showed GLM decode is bound by kernel compute, not launches. Timed in the
+engine on the real weights, the 16-lane aligned Q6_K mat-vec of 2026-11-19 was the slowest variant (q/k/v 220 us vs
+176 for the 32-lane aligned kernel and 196 for production), although a stand-alone bench had it ahead. With
+`STRATA_GLM_MV_AL16=0`: CLI code 18.96 / 19.18 -> 17.61 / 17.67 ms/tok, prose 26.80 -> 24.80, exact; served code
+66-71 tok/s, story 38.5-44.9.
+
+Tried and not kept: `--spec-min-p` 0.5-0.7 (greedy prose up to -7% ms/tok, flat when served: 52.2 / 52.4 vs 52.4 /
+52.5 tok/s), a BF16 drafter (same acceptance, +3 ms a draft), MTP for the first draft + DFlash for the rest (~25
+ms/tok on prose by arithmetic, MTP does 21.3), and verifying the drafts as a batch behind a pipelined anchor (~30%
+slower by arithmetic, see the next section).
+
+### Tensor parallel and the batched window (2026-11-28)
+
+A probe estimated tensor parallel 2 x pipeline 2 at +25-40%. The exact version was built and measured.
+
+- Rows only: each card of a pair computes its half of every GEMV's output rows from the full input, so every output
+  value is computed by one card with the single-card arithmetic. Experts keep half the gate / up rows and half the
+  down rows. After each sliced step a fused kernel swaps the halves through host memory (one work-group packs its
+  half, sets a flag, spins, unpacks the peer's half). About 110 swaps a token for 23 layers. Attention state and
+  routing are replicated.
+- Plain decode, pair on cards 0 + 1 for layers 0-22, layers 23-44 split over cards 2 and 3: **bit-exact for 256
+  tokens, 32.20 -> 29.43 ms/tok (-8.6%)**.
+- The verify window on a pair has to be batched (all window tokens through a layer at once), and that is where it
+  ends:
+
+| Run (DFlash, raw-source prose, 256 tokens, all exact) | ms/tok | verify a round |
+|---|---|---|
+| Batched window, split 13,24,35 | 56.68 | 92.75 ms (2.47 tokens) |
+| Batched window, TP pair + 2 parts | 46.08 | 87.20 ms |
+| Pipelined window (live) | 21.72 | 32.46 ms (2.2 tokens) |
+
+- A batched window gets no batching gain on this model: ~0.67-0.77 ms a token-layer, the same as or more than a lone
+  token (0.65-0.73). With top-8 of 288 experts a window's tokens share few experts, so expert work grows about
+  linearly with the window, and the four stages run one after another. Running the experts token by token
+  (`STRATA_GLM_WIN_BATCH=0`) is faster (72.7 vs 92.6 ms a window) but still far from pipelined (~32).
+- The pipelined window overlaps the four cards, and a TP pair would turn two of them into one long stage: slower than
+  today. TP is parked. The same gate holds for TP 4.
+
 ## Rejected
 
 | Idea | Result |
@@ -151,6 +224,8 @@ SYCLomatic output that compiled but was wrong at run time:
 | MTP draft vocabulary 32k | 45.9 tok/s but acceptance 83.3 -> 81.5% |
 | IQ3_S `moe_down` variants (8 lanes a row, unroll, sg16) | all slower than the production kernel (87 us) |
 | Level Zero v2 adapter A/B on the safe build | no difference (33.06 vs 33.01) before the threading changes |
+| Spec decode queues in a context per card (`STRATA_GLM_QCTX=1`, 2026-11-28) | contention gone, decode -0.8%: the step is GPU-bound |
+| Batched DFlash verify window, with or without tensor parallel 2 (2026-11-28) | exact; 46-57 vs 21.7 ms/tok pipelined ([above](#tensor-parallel-and-the-batched-window-2026-11-28)) |
 
 ## Files
 
