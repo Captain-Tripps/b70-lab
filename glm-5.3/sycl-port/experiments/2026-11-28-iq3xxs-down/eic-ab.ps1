@@ -1,0 +1,74 @@
+# Served A/B on Zeus with real EIC copy-edit requests. Unloads GLM from llama-swap, then for each arm in $Order starts
+# the same server llama-swap uses (glm_start_guard.py + server.py, --engine strata) on port 9163 with that arm's
+# config, replays the requests, stops it. Restores GLM in llama-swap at the end, whatever happened.
+param([string]$Order = 'L,A,K,K,A,L', [string]$Names = 'edit_04,edit_13,edit_16,edit_21')
+$ErrorActionPreference = 'Stop'
+$dir = 'D:\maya-sycl\experiments\claude-glm-k3-20261128'
+$py = 'D:\AI\Training\zeus-lora\.venv\Scripts\python.exe'
+$proxy = 'http://<swap>'
+$model = 'glm-5.3-flash-maya-sycl'
+$h = @{ Authorization = 'Bearer llama-swap' }
+$liveCfg = 'D:\maya-sycl\configs\glm-maya-sycl-128k.json'
+$exes = @{
+    L = $null   # the live config's own exe
+    A = 'D:\maya-sycl\experiments\claude-glm-anchor-20261128\tree\link\generate.exe'
+    K = 'D:\maya-sycl\experiments\claude-glm-k3-20261128\tree\link\generate.exe'
+}
+$res = "$dir\eic-ab-results.jsonl"
+$cfgLive = Get-Content $liveCfg -Raw | ConvertFrom-Json
+foreach ($k in 'L', 'A', 'K') {
+    # every arm a copy of the live config: only the exe (A, K) and the engine log path (so the live log is untouched)
+    $c = Get-Content $liveCfg -Raw | ConvertFrom-Json
+    if ($exes[$k]) { $c.exe = $exes[$k] }
+    $c.log = "$dir\eic-ab-engine-$k.log"
+    $c | ConvertTo-Json -Depth 20 | Set-Content "$dir\eic-ab-$k.json" -Encoding utf8
+}
+"exe L $($cfgLive.exe) md5 $((Get-FileHash $cfgLive.exe -Algorithm MD5).Hash.Substring(0,8))"
+foreach ($k in 'A', 'K') { "exe $k $($exes[$k]) md5 $((Get-FileHash $exes[$k] -Algorithm MD5).Hash.Substring(0,8))" }
+
+function Wait-NoGpu([int]$sec) {
+    $deadline = (Get-Date).AddSeconds($sec)
+    while (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(generate|llama-server|maya-ds4|strata)\.exe$' -or ($_.Name -eq 'python.exe' -and $_.CommandLine -match 'server\.py') }) {
+        if ((Get-Date) -gt $deadline) { throw 'GPU processes did not exit' }
+        Start-Sleep 2
+    }
+}
+
+$state = @((Invoke-RestMethod "$proxy/running" -Headers $h -TimeoutSec 5).running | ForEach-Object { "$($_.model)/$($_.state)" })
+if (($state -join ',') -ne "$model/ready") { throw "Expected only the ready GLM entry, found: $($state -join ',')" }
+Invoke-RestMethod -Method Post "$proxy/api/models/unload/$model" -Headers $h -TimeoutSec 60 | Out-Null
+"Unloaded GLM $(Get-Date -Format HH:mm:ss)"
+try {
+    Wait-NoGpu 150
+    Start-Sleep 5
+    $i = 0
+    foreach ($arm in ($Order -split ',')) {
+        $i++
+        $cfg = "$dir\eic-ab-$arm.json"
+        $log = "$dir\eic-ab-server-$i-$arm.log"
+        $argv = @('D:\maya-sycl\tools\glm_start_guard.py', 'D:\maya-sycl\maya\serve\server.py', '--engine', 'strata',
+                  '--config', $cfg, '--host', '127.0.0.1', '--port', '9163')
+        $env:PYTHONUTF8 = '1'
+        $p = Start-Process -FilePath $py -ArgumentList $argv -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        $deadline = (Get-Date).AddSeconds(600); $up = $false
+        while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+            try { Invoke-RestMethod http://127.0.0.1:9163/health -TimeoutSec 5 | Out-Null; $up = $true; break } catch { Start-Sleep 3 }
+        }
+        if (-not $up) { "pass $i $arm : server did not come up"; taskkill /T /F /PID $p.Id | Out-Null; Wait-NoGpu 120; continue }
+        "pass $i $arm up $(Get-Date -Format HH:mm:ss)"
+        & $py "$dir\eic-replay.py" "$dir\eic-replay.jsonl" 'http://127.0.0.1:9163/v1' "$i-$arm" $res $Names 2>&1
+        taskkill /T /F /PID $p.Id | Out-Null
+        Wait-NoGpu 120
+        Start-Sleep 5
+        "pass $i $arm done $(Get-Date -Format HH:mm:ss)"
+    }
+} finally {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match 'server\.py.*9163' } | ForEach-Object { taskkill /T /F /PID $_.ProcessId | Out-Null }
+    try { Wait-NoGpu 120 } catch { "warning: $_" }
+    $body = @{ model = $model; messages = @(@{ role = 'user'; content = 'Reply with the word ready.' }); temperature = 0; max_tokens = 8;
+               reasoning_effort = 'none'; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 5
+    $reply = Invoke-RestMethod -Method Post "$proxy/v1/chat/completions" -Headers $h -ContentType 'application/json' -Body $body -TimeoutSec 300
+    $after = @((Invoke-RestMethod "$proxy/running" -Headers $h -TimeoutSec 5).running | ForEach-Object { "$($_.model)/$($_.state)" })
+    "Restore reply: $($reply.choices[0].message.content.Trim()) | running: $($after -join ',')"
+    "Restored $(Get-Date -Format HH:mm:ss)"
+}
