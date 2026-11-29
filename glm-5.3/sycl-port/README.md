@@ -8,7 +8,7 @@ resident in VRAM, 128k context.
 - Base: Project Maya v1.1.44 @ `5d20b0e8` (MIT), converted with SYCLomatic (daily build 2026-09-28 for the two files
   dpct 2025.1 crashed on), built with icpx 2026.0 (JIT, `-fsycl`), oneMKL for the dense GEMMs, and the llama.cpp
   SYCL fork's grouped XMX GEMM for the prompt path's experts.
-- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)). The live engine config,
+- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)) and the IQ3_XXS down fix since the same evening ([below](#iq3_xxs-expert-down-2026-11-28)). The live engine config,
   redacted, is [`configs/glm-maya-sycl-128k.json`](configs/glm-maya-sycl-128k.json); what changed since the first
   build is under [Live changes since 2026-11-12](#live-changes-since-2026-11-12).
 - Work: 2026-10-31 to 2026-11-01, 36 numbered fix rounds (`tools/maya_fixups*.py`), prepared with AI assistance.
@@ -56,6 +56,7 @@ Each passed a mixed server soak before it went live.
 | 2026-11-19 | 16-lane aligned Q6_K mat-vec (`STRATA_GLM_MV_AL16=1`) | +0.5-0.7% decode; turned off again 2026-11-28 | [STATUS](../../STATUS.md) |
 | 2026-11-28 | DFlash2 drafter + pipelined verify window, split 13,24,35 (in place of MTP) | served +8%, code +22%, story -4% | [below](#dflash2-block-drafter-2026-11-28) |
 | 2026-11-28 | `STRATA_GLM_MV_AL16=0` | CLI -7% ms/tok, exact | [below](#dflash2-block-drafter-2026-11-28) |
+| 2026-11-28 | IQ3_XXS expert down: sign expansion as integer bit tricks (the fixups16 form) | served copy-edit decode -2.1%, outputs identical | [IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/) |
 
 Now (CLI, cold, speculation off): 8k code 6.6 s, 32k 16.7 s, 115k 53.2-54.0 s; cold 45.8k through the proxy 21.5 s.
 Rejected the same week: dense projections on the ESIMD kernel (L13), tail skip (L15), 2048+ prompt chunks and the
@@ -208,6 +209,30 @@ A probe estimated tensor parallel 2 x pipeline 2 at +25-40%. The exact version w
   (`STRATA_GLM_WIN_BATCH=0`) is faster (72.7 vs 92.6 ms a window) but still far from pipelined (~32).
 - The pipelined window overlaps the four cards, and a TP pair would turn two of them into one long stage: slower than
   today. TP is parked. The same gate holds for TP 4.
+- Later the same day it was built and measured anyway (test builds, not published): two pairs, cards 0 + 1 for
+  layers 0-22 and cards 2 + 3 for layers 23-44, with the pipelined window running across the two pairs
+  (`STRATA_GLM_WIN_PIPE=1`). Every run was exact (256 tokens, same tokens as the live split):
+
+| Run (t200 prompt, greedy, 256 tokens) | ms/tok |
+|---|---:|
+| Plain decode, live 4-card split | 32.26 |
+| Plain decode, two pairs, rows only | 26.23 |
+| Plain decode, two pairs, attention also split by heads (`STRATA_GLM_TP_HEADS=1`) | 24.98 |
+| DFlash2, live 4-part pipelined window | 19.64-19.84 |
+| DFlash2, pipelined window over the two pairs | 24.76 |
+| DFlash2, same, DSA attention split by heads | 24.66 |
+
+  Plain decode gets 23% faster, but drafted decode is ~25% slower. A pair is only ~1.3x one card, and two such stages
+  do less than four overlapped ones. TP stays parked for the served path.
+
+### IQ3_XXS expert down (2026-11-28)
+
+fixups16 gave IQ2_S and IQ3_S their sign expansion as integer bit tricks; IQ3_XXS, the down projection's format on
+layers 13-44, kept SYCLomatic's byte-vector compare + subtract. With the same trick (exact, proven over all 131,072
+sign / grid cases), the IQ3_XXS down kernel went from 93-97 to 65-68 us a layer. On real copy-edit requests served
+through the live launcher, decode went from 20.40-20.43 to 19.97-20.00 ms/tok (-2.1%), and all 24 responses were
+identical across arms and passes. Live since 2026-11-28. Patch, proof, harness and per-request numbers:
+[experiments/2026-11-28-iq3xxs-down](experiments/2026-11-28-iq3xxs-down/).
 
 ## Rejected
 
@@ -226,6 +251,8 @@ A probe estimated tensor parallel 2 x pipeline 2 at +25-40%. The exact version w
 | Level Zero v2 adapter A/B on the safe build | no difference (33.06 vs 33.01) before the threading changes |
 | Spec decode queues in a context per card (`STRATA_GLM_QCTX=1`, 2026-11-28) | contention gone, decode -0.8%: the step is GPU-bound |
 | Batched DFlash verify window, with or without tensor parallel 2 (2026-11-28) | exact; 46-57 vs 21.7 ms/tok pipelined ([above](#tensor-parallel-and-the-batched-window-2026-11-28)) |
+| Two TP pairs with the pipelined DFlash window across them (2026-11-28) | exact; 24.66-24.76 vs 19.64-19.84 ms/tok for the live 4-part window ([above](#tensor-parallel-and-the-batched-window-2026-11-28)) |
+| Expert kernel work-group shapes: `GU_WARPS` 4 / 8 / 32, `DOWN_ROWS` 8 / 16 (2026-11-28) | no gain end to end ([IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/)) |
 
 ## Files
 
