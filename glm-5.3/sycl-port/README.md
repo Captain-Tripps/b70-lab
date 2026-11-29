@@ -413,9 +413,17 @@ The same audit asked where XMX can help decode. Not in the target's experts: XMX
 gate/up kernel at 4 tokens per expert, with every token on the same experts, and the pipelined window never groups a
 window's tokens on a card. The DFlash2 drafter is different: every product it runs has 7-8 columns over dense Q8_0
 and Q6_K weights, and Maya's tensor-core path for those is a stub in this port. The drafter's layers and head run at
-~46% and ~31% of the memory's speed and take ~6.6 ms of a ~12.8 ms draft. A matrix-engine kernel for 8 columns is the
-next lead; it is not built yet. Numbers, fixtures and the prompt-read phase table:
-[experiments/2026-11-28-q6-recenter](experiments/2026-11-28-q6-recenter/).
+~51% and ~31% of the memory's speed and take ~6.2 ms of a ~12.8 ms draft. Numbers, fixtures and the prompt-read phase
+table: [experiments/2026-11-28-q6-recenter](experiments/2026-11-28-q6-recenter/).
+
+### An XMX kernel for the drafter (2026-11-29, fixture)
+
+An int8 matrix-engine kernel (`joint_matrix` 8x16x32, weights repacked to tiles at load) runs the drafter's 8-column
+Q8_0 products at 540-580 GB/s on one B70. The engine's kernel, timed through `glmf::mv` in the same fixture, runs at
+300-350: gate + up 303.7 -> 185.1 us, down 177.6 -> 95.3, q / output 56.4 -> 32.6, k / v 27.0 -> 10.5. That would
+take the drafter's layer products from ~3.44 to ~1.9 ms a round, ~3% of decode, if it holds in the engine. Reading
+the Q8_0 / q8_1 layouts in place gave wrong sums, so the weights need the repack, at the same size. Not in the engine
+yet: [experiments/2026-11-29-drafter-xmx](experiments/2026-11-29-drafter-xmx/).
 
 ## Rejected
 

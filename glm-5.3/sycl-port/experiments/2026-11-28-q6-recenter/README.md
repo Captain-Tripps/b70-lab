@@ -93,20 +93,22 @@ head's kernel reports 2.82 ms on "dp4a" and 2.82 on "tensor cores": both runs we
 
 | Drafter, per round (card 3) | Measured | Bytes | Of the card's ~600 GB/s |
 |---|---:|---:|---:|
-| Q8_0 layers at 8 columns (`mvc_launch<8>`) | ~3.85 ms | ~1.06 GB | ~46% |
+| Q8_0 layers at 8 columns (`mvc_launch<8>`, 31 launches) | ~3.44 ms | ~1.07 GB | ~51% |
 | Q6_K head at 7 columns (`mvc_launch<14>`) | 2.75-2.82 ms | ~0.52 GB | ~31% |
 | The drafter's other kernels (~69 launches) | ~0.77 ms | | |
 | **Draft, served copy-edit (`STRATA_GLM_DFLASH_PROF`)** | **12.7-12.8 ms** | | of a ~49 ms round |
 
 Kernel times are from four PTI-profiled rounds ([summary](raw/fourcard-summary.json), parser
 [`pti-round-summary.py`](pti-round-summary.py)). PTI stretches the timeline, so only the kernel durations are used.
-Both products run well below the memory's speed, so a matrix-engine path for them could pay off. At ~80% of the memory's speed they
-would take ~2.2 and ~1.1 ms, about 3.3 ms off a ~49 ms round (~6-7%). That is an estimate, not a measurement, and two
-things bound it:
+Both products run well below the memory's speed, so a matrix-engine path for them could pay off. Two things bound it:
 - the fork's grouped XMX GEMM above is far from the memory's speed at small M (375 us for ~42 MB), so the kernel has
   to be written for 8 columns, not borrowed;
 - int8 XMX was already rejected for the prompt experts because a per-block scale forces a float apply after every
   matrix op ([Rejected](../../#rejected)); Q8_0 has a scale every 32 values.
+
+A kernel written for 8 columns was measured the next day: 540-580 GB/s on the layer products, 1.6-2.6x the engine's
+kernel, despite the float apply ([2026-11-29](../2026-11-29-drafter-xmx/)). (The row above was ~3.85 ms at ~46% in the
+first version of this table; the launch-level split of the same trace gives 3.44 ms for the 8-column launches.)
 
 Drafts are verified by the target, so a drafter kernel that rounds differently cannot change the output, only the
 acceptance rate. The ~5 ms between the drafter's kernel time and its served draft time is not explained yet.
