@@ -8,7 +8,7 @@ resident in VRAM, 128k context.
 - Base: Project Maya v1.1.44 @ `5d20b0e8` (MIT), converted with SYCLomatic (daily build 2026-09-28 for the two files
   dpct 2025.1 crashed on), built with icpx 2026.0 (JIT, `-fsycl`), oneMKL for the dense GEMMs, and the llama.cpp
   SYCL fork's grouped XMX GEMM for the prompt path's experts.
-- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)) and the IQ3_XXS down fix since the same evening ([below](#iq3_xxs-expert-down-2026-11-28)). The live engine config,
+- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)) the IQ3_XXS down fix since the same evening ([below](#iq3_xxs-expert-down-2026-11-28)) and the Q6_K recentering fix since late that night ([below](#q6_k-recentering-and-xmx-for-decode-2026-11-28)). The live engine config,
   redacted, is [`configs/glm-maya-sycl-128k.json`](configs/glm-maya-sycl-128k.json); what changed since the first
   build is under [Live changes since 2026-11-12](#live-changes-since-2026-11-12).
 - Work: 2026-10-31 to 2026-11-01, 36 numbered fix rounds (`tools/maya_fixups*.py`), prepared with AI assistance.
@@ -56,7 +56,10 @@ Each passed a mixed server soak before it went live.
 | 2026-11-19 | 16-lane aligned Q6_K mat-vec (`STRATA_GLM_MV_AL16=1`) | +0.5-0.7% decode; turned off again 2026-11-28 | [STATUS](../../STATUS.md) |
 | 2026-11-28 | DFlash2 drafter + pipelined verify window, split 13,24,35 (in place of MTP) | served +8%, code +22%, story -4% | [below](#dflash2-block-drafter-2026-11-28) |
 | 2026-11-28 | `STRATA_GLM_MV_AL16=0` | CLI -7% ms/tok, exact | [below](#dflash2-block-drafter-2026-11-28) |
+| 2026-11-28 | `STRATA_GLM_DFLASH_MIN=2` | Served 49.29 to 51.14 tok/s (+3.75%), story +4.8% | [Two-draft minimum](#dflash2-two-draft-minimum-2026-11-28) |
+| 2026-11-28 | `STRATA_GLM_DFLASH_CUM=0.75` | Served +0.89% on short prompts, +4.37% at 7,933 input tokens, +1.98% at 30,786 | [Cutoff and trace](#dflash2-cumulative-cutoff-and-verify-trace-2026-11-28) |
 | 2026-11-28 | IQ3_XXS expert down: sign expansion as integer bit tricks (the fixups16 form) | served copy-edit decode -2.1%, outputs identical | [IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/) |
+| 2026-11-28 | Q6_K mat-vec recentering as integer bit tricks (`STRATA_GLM_Q6_PACKED_CENTER=1`) | decode -2.3% short, -2.1% at 125,845 input tokens, outputs identical | [Q6_K recentering](experiments/2026-11-28-q6-recenter/) |
 
 Now (CLI, cold, speculation off): 8k code 6.6 s, 32k 16.7 s, 115k 53.2-54.0 s; cold 45.8k through the proxy 21.5 s.
 Rejected the same week: dense projections on the ESIMD kernel (L13), tail skip (L15), 2048+ prompt chunks and the
@@ -234,6 +237,186 @@ through the live launcher, decode went from 20.40-20.43 to 19.97-20.00 ms/tok (-
 identical across arms and passes. Live since 2026-11-28. Patch, proof, harness and per-request numbers:
 [experiments/2026-11-28-iq3xxs-down](experiments/2026-11-28-iq3xxs-down/).
 
+The prompt path's light IQ3_XXS helpers (`dwm<18>`, `dec_sub<18>`) are not on Maya-M's run path: every routed layer
+has IQ2_S gate/up, and the light dispatcher takes only types 16, 18 and 19. Folding the sign parity in the grouped
+ESIMD IQ3_XXS loader instead matched all 20 responses over four bracketed starts, but prompt time moved only from
+2,701 to 2,692 ms (-0.34%) and a full copy-edit request took 39.17 s against 39.10. Parked.
+
+### DFlash2 two-draft minimum (2026-11-28)
+
+`STRATA_GLM_DFLASH_MIN=2` is live. DFlash2 offers its first two drafts to the target even if their selector
+confidence is below 0.8. The same cutoff applies to later drafts. The target still verifies every draft.
+
+Served A/B through llama-swap on 4x Arc Pro B70, Windows 11, driver `32.0.101.9175`. Both arms used the
+`rt-glm-dflash-20261128` build (SHA-256 `6c14f8848908a9e746a2f7b9e978d046c3504291ff9e9bd37093f7c0d60d52fc`),
+the Q8_0 drafter, `STRATA_GLM_MV_AL16=0`, split `13,24,35`, and `--spec-min-p 0.8`. One request at a time
+against the already-loaded engine. Five short prompts, seeds 12 and 13, temperature 0.7, top-p 0.95, thinking
+off, up to 400 generated tokens. The A/B used the old engine default and the per-request
+`"strata_tune":{"spec_n_min":2}` override.
+
+| Workload | Minimum 0, tok/s | Minimum 2, tok/s | Change |
+|---|---:|---:|---:|
+| Code generation | 64.89 | 65.05 | +0.3% |
+| Refactor | 57.23 | 59.67 | +4.3% |
+| Explanation | 51.36 | 53.28 | +3.7% |
+| Story (two prompts) | 41.69 | 43.70 | +4.8% |
+| All five prompts | 49.29 | 51.14 | +3.75% |
+
+Rates use total streamed decode tokens divided by total decode time, excluding the first token of each request.
+Nine of ten pairs improved. Story pairs gained 2.2% to 6.7% and code pairs moved -0.8% to +1.4%. All ten pairs
+matched on served response text, token count and stop reason. Greedy code and story also matched plain decode
+at 192 tokens each. These runs cover short-context decode.
+
+After the GLM worker restarted, the lighthouse prompt at seed 11 ran at 45.11 tok/s with the new default,
+45.04 with the explicit minimum of two and 43.32 with the explicit minimum of zero. The default and the
+explicit minimum of two both offered 558 drafts and kept 196. All three responses matched.
+
+A follow-up screen at seed 14 used code, explanation and two story prompts. Minimums of one, two, three and
+four gave 51.08, 51.70, 50.67 and 49.11 tok/s, respectively. Two led on all four prompts, with matching output
+across all arms.
+
+Two longer prompts from the GLM lab notes also matched at seed 14. At 9,213 and 18,098 input tokens, decode
+went from 42.00 to 45.44 tok/s and from 37.76 to 38.35 tok/s, respectively. Each pair has one served run per
+arm. The first request read the prompt cold and the second reused it, so the comparison uses decode time only.
+
+With the minimum of two in both arms, `spec_cum=0.75` improved all eight pairs across four short prompts
+and seeds 15 and 16. It raised aggregate decode from 50.75 to 51.20 tok/s (+0.89%), with gains of 0.48%
+and 1.29% on the two seeds. It offered 3,433 drafts (down from 4,046) and kept 1,808 (down from 1,830).
+All eight responses matched. Requests can override the cutoff with `spec_cum` under `strata_tune`. Lowering
+`spec_min_p` to 0.65 at seed 15 gave 50.06 tok/s against the two-draft baseline of 51.11.
+
+### DFlash2 cumulative cutoff and verify trace (2026-11-28)
+
+`STRATA_GLM_DFLASH_CUM=0.75` is live with the two-draft minimum. From the third draft onward, the window
+stops at the first draft where the product of selector confidences falls below 0.75.
+
+The cumulative cutoff at `spec_cum=0.75` gained 3.20% across four longer-prompt pairs with the live two-draft
+minimum. Same 4x B70 build and serving settings as above, seeds 21 and 22, 400 generated tokens per request.
+The prompts used the lab notes at `eae0318`. Arm order was reversed on the second seed. Rates exclude prefill,
+which was cold on the first run at each prompt length and cached on the remaining runs.
+
+| Input tokens | Minimum only, tok/s | Cumulative cutoff, tok/s | Change |
+|---|---:|---:|---:|
+| 7,933 | 42.16 | 44.00 | +4.37% |
+| 30,786 | 44.64 | 45.52 | +1.98% |
+| Pooled | 43.36 | 44.75 | +3.20% |
+
+Every sampled pair produced the same response text, token count and stop reason. Individual gains ranged
+from 0.56% to 6.33%.
+
+After the GLM worker restarted, the lighthouse prompt at seed 11 ran at 45.54 tok/s with the default,
+45.48 with an explicit cutoff of 0.75 and 44.38 with the cutoff off. The default and explicit cutoff both
+offered 457 drafts and kept 192, against 558 offered and 196 kept with the cutoff off. All three responses matched.
+
+The live executable also ran on an isolated serving port with `STRATA_GLM_DFLASH_STATS` and
+`STRATA_GLM_DFLASH_TL`. A separate pass with `STRATA_GLM_WQ_TIME=1` recorded the first card's layer span.
+Code and story were run at seeds 11 and 12, with a stage-timed pass for seed 11.
+
+| Workload | Accepted drafts per round, no cutoff | Median draft ready, no cutoff | Median first pick, no cutoff | Card 0 layer span, seed 11 |
+|---|---:|---:|---:|---:|
+| Code | 3.01 | 9.33-10.97 ms | 33.09-33.21 ms | 8.36 ms |
+| Story | 0.90 | 12.71-12.85 ms | 32.72-32.73 ms | 8.14 ms |
+
+With the cutoff, the four short-prompt traces offered 740 drafts that went unaccepted, down from 993.
+The first pick stayed near 33 ms and the median interval between picks was 8.37-9.41 ms across live arms.
+The stage markers changed throughput by less than 1.4% on the two checked prompts and preserved the output.
+The timer's tail rows-in counter wrapped. The table uses the card 0 span and host timestamps.
+
+A separate diagnostic build sampled the existing host-memory hop flags immediately before each cancel.
+Its seed 11 outputs matched the production-build traces and its throughput was within 0.6%.
+With the cutoff enabled, 53 of 70 rejected code drafts and 255 of 265 rejected story drafts had already
+crossed card 0. Only 8 code and 7 story drafts had crossed card 2. On story, the cutoff reduced the number
+of rejected drafts that crossed card 0 from 289 to 255. These are completed hops at the cancel snapshot.
+
+The adaptive cap test used one diagnostic binary for both arms with `spec_cum=0.75`. With
+`STRATA_GLM_DFLASH_ADAPTIVE=1`, the next block caps at three drafts after two rounds that each accept at
+most one. The full trained width returns after a round accepts two or more. Each arm used its own server
+start and ran the same four short prompts at seeds 11 and 12 in reverse order.
+
+| Workload | Fixed width, tok/s | Adaptive, tok/s | Change |
+|---|---:|---:|---:|
+| Code generation | 66.51 | 66.76 | +0.37% |
+| Refactor | 59.77 | 59.59 | -0.30% |
+| Explanation | 54.29 | 54.68 | +0.71% |
+| Story | 45.01 | 45.78 | +1.71% |
+| Pooled | 54.81 | 55.26 | +0.81% |
+
+Seven of eight adaptive pairs improved and all responses matched. The adaptive result covers only the
+short-prompt test and a single server start per arm.
+
+### Q6_K rows per subgroup (2026-11-28)
+
+Keep the shape-based dispatch for one-column Q6_K. Forcing two rows per subgroup tied it and forcing four
+slowed all eight sampled cases. The 32-lane subgroup stayed fixed in all arms (`STRATA_GLM_MV_AL16=0`).
+
+Served on an isolated port with 4x Arc Pro B70, Windows 11, driver `32.0.101.9175`, and the
+`rt-glm-dflash-20261128` build above. Each start used the live config with the two-draft minimum. The only
+engine setting varied was `STRATA_GLM_MV_AL`. Each arm ran code, refactor, explanation and story at seeds 11
+and 12, temperature 0.7, top-p 0.95, thinking off, up to 400 tokens. Rates use the summed streamed decode
+time and exclude the first token.
+
+| Dispatch | Served tok/s | Change |
+|---|---:|---:|
+| Automatic (two starts pooled) | 54.26 | Baseline |
+| `STRATA_GLM_MV_AL=2` | 54.23 | -0.04% |
+| `STRATA_GLM_MV_AL=4` | 53.21 | -1.93% |
+
+The automatic starts gave 54.19 and 54.33 tok/s. Forced two stayed within 0.5% of the matched automatic result
+on each sampled case. Forced four lost 1.77% to 2.07%. All four arms matched on response text, token counts
+and stop reasons across the eight sampled cases and the two 192-token greedy checks (code and story).
+
+### Card 0 dense mat-vec profile (2026-11-28)
+
+Card 0 spent about 55% of its recorded kernel time in dense mat-vec, compared with about 25% for routed
+expert gate/up and down combined. The isolated test build used the live layer split, 32-lane Q6_K,
+two-draft minimum, and cumulative cutoff of 0.75. Intel PTI captured four DFlash2 rounds each on code and
+story at seed 11. Code logged 75.77 ms of dense mat-vec and 34.14 ms of expert products. Story logged
+57.08 ms and 25.66 ms, respectively.
+
+PTI preserved both responses. It lowered served speed from 69.61 to 27.42 tok/s on code and from 45.40 to
+25.82 on story. These profiles rank the recorded kernels. A separate served A/B measured the proposed
+kernel change with PTI off.
+
+The test fixed the input width at 4,096 for eligible aligned two-row Q6_K launches. It precomputed the
+row bases with 32-bit offsets and kept the same weights, dot products and reduction order. Each arm used
+the same test binary with `STRATA_GLM_Q6_FIXED4096` as the only engine switch. Four short prompts, seeds 11
+and 12, temperature 0.7, up to 400 tokens, reversed order on the second server start.
+
+| Workload | Control, tok/s | Fixed 4,096, tok/s | Change |
+|---|---:|---:|---:|
+| Code generation | 65.46 | 66.51 | +1.60% |
+| Refactor | 59.85 | 59.64 | -0.35% |
+| Explanation | 54.65 | 54.39 | -0.47% |
+| Story | 45.18 | 44.97 | -0.46% |
+| Pooled | 54.78 | 54.80 | +0.04% |
+
+Only code at seed 11 improved (+3.56%). The other seven sampled pairs lost 0.18% to 0.67%. All eight
+sampled and both 192-token greedy pairs matched on output, token count, stop reason and draft counts.
+The specialization is parked.
+
+A second test packed card 0's KDA Q/K/V weights into separate low-bit, high-bit, scale and delta arrays.
+The corrected build used those copies in the pipelined verify fast path. It kept the original weights
+for prefill and added 787.5 MiB across ten layers. Served short-prompt decode was 54.78 to 55.04 tok/s
+(+0.48%), with all eight pairs faster. At 127,547 input tokens, decode went from 35.31 to 35.40 tok/s and
+card 0 finished prefill with about 2.1 GB free, versus 3.1 GB in control. All eleven sampled, greedy and
+near-full-context pairs matched on output and draft counts. The gain is small for the extra VRAM.
+
+### Q6_K recentering and XMX for decode (2026-11-28)
+
+The live 32-lane Q6_K mat-vec subtracted 32 from each 6-bit value with SYCLomatic's translation of CUDA's saturating
+byte subtract, which can never saturate here. The port's own Pascal form, `(q + 0x60606060) ^ 0x80808080`, is exact
+and takes the fixture from 129 to 58 instructions. Served decode went from 19.006 to 18.573 ms/tok (-2.28%) on short
+prompts and from 20.151 to 19.734 (-2.07%) at 125,845 input tokens, with identical output and draft counts. Live
+since 2026-11-28 ~23:28 CT. The same change in the multicolumn loader was within control drift and is parked.
+
+The same audit asked where XMX can help decode. Not in the target's experts: XMX first beats the vector IQ2_S
+gate/up kernel at 4 tokens per expert, with every token on the same experts, and the pipelined window never groups a
+window's tokens on a card. The DFlash2 drafter is different: every product it runs has 7-8 columns over dense Q8_0
+and Q6_K weights, and Maya's tensor-core path for those is a stub in this port. The drafter's layers and head run at
+~46% and ~31% of the memory's speed and take ~6.6 ms of a ~12.8 ms draft. A matrix-engine kernel for 8 columns is the
+next lead; it is not built yet. Numbers, fixtures and the prompt-read phase table:
+[experiments/2026-11-28-q6-recenter](experiments/2026-11-28-q6-recenter/).
+
 ## Rejected
 
 | Idea | Result |
@@ -253,6 +436,9 @@ identical across arms and passes. Live since 2026-11-28. Patch, proof, harness a
 | Batched DFlash verify window, with or without tensor parallel 2 (2026-11-28) | exact; 46-57 vs 21.7 ms/tok pipelined ([above](#tensor-parallel-and-the-batched-window-2026-11-28)) |
 | Two TP pairs with the pipelined DFlash window across them (2026-11-28) | exact; 24.66-24.76 vs 19.64-19.84 ms/tok for the live 4-part window ([above](#tensor-parallel-and-the-batched-window-2026-11-28)) |
 | Expert kernel work-group shapes: `GU_WARPS` 4 / 8 / 32, `DOWN_ROWS` 8 / 16 (2026-11-28) | no gain end to end ([IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/)) |
+| Q6_K recentering in the multicolumn loader `DecW<14>` (2026-11-28) | -0.20%, inside the 0.22% control drift ([Q6_K recentering](experiments/2026-11-28-q6-recenter/)) |
+| Q6_K: fixed 4,096-input aligned mat-vec, forced 2 / 4 rows a subgroup (2026-11-28) | +0.04% / -0.04% / -1.93% ([Q6_K rows](#q6_k-rows-per-subgroup-2026-11-28), [card 0](#card-0-dense-mat-vec-profile-2026-11-28)) |
+| Grouped XMX GEMM for the decode experts (2026-11-28) | loses below 4 tokens an expert; a window has ~3.4 tokens that share few experts ([Q6_K recentering](experiments/2026-11-28-q6-recenter/#where-xmx-can-help-decode)) |
 
 ## Files
 

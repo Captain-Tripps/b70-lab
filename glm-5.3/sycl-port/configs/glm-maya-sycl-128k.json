@@ -1,5 +1,5 @@
 {
-  "exe": "<work>\\rt-glm-dflash-iq3xxs-20261128\\generate.exe",
+  "exe": "<work>\\rt-glm-dflash-q6recenter-20261128\\generate.exe",
   "args": [
     "--glm-pack",
     "<work>\\glm-m\\pack",
@@ -35,11 +35,14 @@
     "STRATA_GLM_CKPT_EVERY": "65536",
     "STRATA_GLM_DSA_XMX": "1",
     "STRATA_GLM_MV_AL16": "0",
+    "STRATA_GLM_Q6_PACKED_CENTER": "1",
     "STRATA_GLM_SPEC_SAMPLE": "1",
     "STRATA_GLM_DFLASH": "<models>\\GLM-5.3-Flash-DFlash2-Q8_0.gguf",
     "STRATA_GLM_WIN_QCTX": "1",
     "STRATA_GLM_WQ_TAIL_HOST": "2",
     "STRATA_GLM_WIN_REPLAY": "0",
+    "STRATA_GLM_DFLASH_MIN": "2",
+    "STRATA_GLM_DFLASH_CUM": "0.75",
     "STRATA_GLM_DFLASH_PROF": "1"
   },
   "lib_dirs": [
