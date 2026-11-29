@@ -8,7 +8,7 @@ resident in VRAM, 128k context.
 - Base: Project Maya v1.1.44 @ `5d20b0e8` (MIT), converted with SYCLomatic (daily build 2026-09-28 for the two files
   dpct 2025.1 crashed on), built with icpx 2026.0 (JIT, `-fsycl`), oneMKL for the dense GEMMs, and the llama.cpp
   SYCL fork's grouped XMX GEMM for the prompt path's experts.
-- Status (2026-11-28): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)) the IQ3_XXS down fix since the same evening ([below](#iq3_xxs-expert-down-2026-11-28)) and the Q6_K recentering fix since late that night ([below](#q6_k-recentering-and-xmx-for-decode-2026-11-28)). The live engine config,
+- Status (2026-11-29): **live** (served through llama-swap every day since 2026-11-01), with DFlash2 block drafting since 2026-11-28 ([below](#dflash2-block-drafter-2026-11-28)) the IQ3_XXS down fix since the same evening ([below](#iq3_xxs-expert-down-2026-11-28)) the Q6_K recentering fix since late that night ([below](#q6_k-recentering-and-xmx-for-decode-2026-11-28)) and the drafter's XMX kernel since 2026-11-29 ([below](#an-xmx-kernel-for-the-drafter-2026-11-29-live)). The live engine config,
   redacted, is [`configs/glm-maya-sycl-128k.json`](configs/glm-maya-sycl-128k.json); what changed since the first
   build is under [Live changes since 2026-11-12](#live-changes-since-2026-11-12).
 - Work: 2026-10-31 to 2026-11-01, 36 numbered fix rounds (`tools/maya_fixups*.py`), prepared with AI assistance.
@@ -60,12 +60,24 @@ Each passed a mixed server soak before it went live.
 | 2026-11-28 | `STRATA_GLM_DFLASH_CUM=0.75` | Served +0.89% on short prompts, +4.37% at 7,933 input tokens, +1.98% at 30,786 | [Cutoff and trace](#dflash2-cumulative-cutoff-and-verify-trace-2026-11-28) |
 | 2026-11-28 | IQ3_XXS expert down: sign expansion as integer bit tricks (the fixups16 form) | served copy-edit decode -2.1%, outputs identical | [IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/) |
 | 2026-11-28 | Q6_K mat-vec recentering as integer bit tricks (`STRATA_GLM_Q6_PACKED_CENTER=1`) | decode -2.3% short, -2.1% at 125,845 input tokens, outputs identical | [Q6_K recentering](experiments/2026-11-28-q6-recenter/) |
+| 2026-11-29 | The DFlash2 drafter's Q8_0 products on XMX (`STRATA_GLM_DFLASH_XMX=1`) | served copy-edit decode -1.35%, outputs identical | [drafter XMX](experiments/2026-11-29-drafter-xmx/) |
 
 Now (CLI, cold, speculation off): 8k code 6.6 s, 32k 16.7 s, 115k 53.2-54.0 s; cold 45.8k through the proxy 21.5 s.
 Rejected the same week: dense projections on the ESIMD kernel (L13), tail skip (L15), 2048+ prompt chunks and the
 hand-off copy (L16) ([chunk sweep and profile](experiments/2026-11-16-chunk-sweep-and-profile/)).
 
 ## Result
+
+**Official, 2026-11-29** ([details](experiments/2026-11-29-official-depth/)): the live config served through llama-swap,
+book prose under an editor-in-chief instruction, 1,024 tokens out, two runs an arm, every prompt read cold.
+
+| Input tokens | Prompt read, tok/s | Drafted decode (DFlash2), tok/s | Plain decode, tok/s |
+|---:|---:|---:|---:|
+| 32,760 | 2,082 | 46.6 | 28.4 |
+| 65,527 | 2,165 | 45.8 | 27.4 |
+| 126,991 | 2,099 | 41.0 | 25.6 |
+
+EIC copy-edit requests (~3k in): 52.5 tok/s drafted. The first port's numbers, against the llama.cpp fork it replaced:
 
 | | llama.cpp SYCL fork (`g10`, the previous live entry) | This port |
 |---|---|---|
@@ -416,14 +428,29 @@ and Q6_K weights, and Maya's tensor-core path for those is a stub in this port. 
 ~51% and ~31% of the memory's speed and take ~6.2 ms of a ~12.8 ms draft. Numbers, fixtures and the prompt-read phase
 table: [experiments/2026-11-28-q6-recenter](experiments/2026-11-28-q6-recenter/).
 
-### An XMX kernel for the drafter (2026-11-29, fixture)
+### An XMX kernel for the drafter (2026-11-29, live)
 
 An int8 matrix-engine kernel (`joint_matrix` 8x16x32, weights repacked to tiles at load) runs the drafter's 8-column
 Q8_0 products at 540-580 GB/s on one B70. The engine's kernel, timed through `glmf::mv` in the same fixture, runs at
 300-350: gate + up 303.7 -> 185.1 us, down 177.6 -> 95.3, q / output 56.4 -> 32.6, k / v 27.0 -> 10.5. That would
 take the drafter's layer products from ~3.44 to ~1.9 ms a round, ~3% of decode, if it holds in the engine. Reading
-the Q8_0 / q8_1 layouts in place gave wrong sums, so the weights need the repack, at the same size. Not in the engine
-yet: [experiments/2026-11-29-drafter-xmx](experiments/2026-11-29-drafter-xmx/).
+the Q8_0 / q8_1 layouts in place gave wrong sums, so the weights need the repack, at the same size.
+
+In the engine (`STRATA_GLM_DFLASH_XMX=1`, `src/core/glm_dflash_xmx.hpp`), served on the EIC copy-edit replays with one
+exe and the switch off / on: 19.549 -> 19.285 ms/tok (-1.35%), every output identical, the draft 13.3 -> 11.8 ms a
+round. That is less than the 3% estimate because card 0 waits for the drafts in only ~60% of rounds
+([draft wait](experiments/2026-11-29-draft-wait/)). Live since 2026-11-29 02:54 CT with the A/B's exe; through
+llama-swap the outputs and speed matched the A/B:
+[experiments/2026-11-29-drafter-xmx](experiments/2026-11-29-drafter-xmx/#live). The Q6_K head is next
+([design](experiments/2026-11-29-drafter-xmx/HEAD-DESIGN.md)): it is the target's own head, so the Q8_0 approach
+does not carry over.
+
+Also on 2026-11-29: decode against context depth on one request ([depth sweep](experiments/2026-11-29-depth-sweep/):
+~+0.07 ms a round per 1k tokens, nothing at copy-edit's 3k), and a spill-free one-row-a-lane IQ2_S gate/up kernel,
+rejected at 0.56-0.63x of the live kernel ([RPL2](experiments/2026-11-29-iq2s-rpl2/)). MTP on the same copy-edit
+replays is 10.6% slower per token than DFlash2 on today's exe ([MTP vs DFlash2](experiments/2026-11-29-mtp-eic/)). A
+smaller draft vocabulary (L8) loses: a 32k head misses 1.8% of the answers' tokens and nets +1.3-1.7% ms/tok
+([draft vocabulary](experiments/2026-11-29-draft-vocab/)).
 
 ## Rejected
 

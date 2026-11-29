@@ -1,0 +1,16 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+n_in  4096 n_out  4096: quantize q bytes differ 0 of 65536, d differ 0 of 2048
+  ncol 1..16 (alpha, bias, y stride 4144): max |err| / max |ref| = 1.52e-07 OK
+n_in  4096 n_out  1024: quantize q bytes differ 0 of 65536, d differ 0 of 2048
+  ncol 1..16 (alpha, bias, y stride 1072): max |err| / max |ref| = 1.23e-07 OK
+n_in  4096 n_out 12288: quantize q bytes differ 0 of 65536, d differ 0 of 2048
+  ncol 1..16 (alpha, bias, y stride 12336): max |err| / max |ref| = 1.49e-07 OK
+n_in 12288 n_out  4096: quantize q bytes differ 0 of 196608, d differ 0 of 6144
+  ncol 1..16 (alpha, bias, y stride 4144): max |err| / max |ref| = 1.85e-07 OK
+n_in 20480 n_out  4096: quantize q bytes differ 0 of 327680, d differ 0 of 10240
+  ncol 1..16 (alpha, bias, y stride 4144): max |err| / max |ref| = 2.54e-07 OK
+batch of 3 (4096 / 1024 / 1024 x 4096, 7 columns): max |err| / max |ref| = 1.53e-07 OK
+skip flag set: 0 outputs written OK
+one round's layer products (5 layers, 6 quantizes + 6 launches a layer, 8 columns), median of 30, us: engine 3407 / 3408, xmx 2221 / 2221 -> saves 1186 us
+ALL OK
+exit=0

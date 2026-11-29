@@ -1,0 +1,9 @@
+tl-1-T0.txt: rounds 2220  ready med 13.00  a0 med 11.46  wait p10/50/90 -10.77/2.12/7.09  waited 0.594  mean wait 2.836 ms
+     saving per round if the draft were s ms faster: {0.5: 0.293, 1.0: 0.585, 1.5: 0.875, 2.0: 1.154, 3.0: 1.554}
+tl-2-D2.txt: rounds 2220  ready med 15.04  a0 med 10.43  wait p10/50/90 1.5/4.28/9.3  waited 1.000  mean wait 4.865 ms
+     saving per round if the draft were s ms faster: {0.5: 0.5, 1.0: 0.998, 1.5: 1.477, 2.0: 1.856, 3.0: 2.443}
+tl-3-D2.txt: rounds 2220  ready med 15.04  a0 med 10.48  wait p10/50/90 1.45/4.3/9.27  waited 1.000  mean wait 4.843 ms
+     saving per round if the draft were s ms faster: {0.5: 0.5, 1.0: 0.998, 1.5: 1.474, 2.0: 1.836, 3.0: 2.422}
+tl-4-T0.txt: rounds 2220  ready med 13.01  a0 med 11.19  wait p10/50/90 -8.28/2.25/7.18  waited 0.605  mean wait 2.895 ms
+     saving per round if the draft were s ms faster: {0.5: 0.294, 1.0: 0.586, 1.5: 0.877, 2.0: 1.161, 3.0: 1.584}
+{"arm": "1-T0", "name": "edit_04", "wall_s": 40.99, "usage": {"prompt_tokens": 2818, "completion_tokens": 1833, "total_tokens": 4651, "prompt_tokens_details": {"cached_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 5245.5, "prompt_per_token_ms": 1.861, "prompt_per_second": 537.2, "predicted_n": 1833, "predicted_ms": 35717.7, "predicted_per_token_ms": 19.486, "predicted_per_

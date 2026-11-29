@@ -1,0 +1,32 @@
+exe D:\maya-sycl\experiments\claude-glm-dflash-xmx-20261129\tree\link\generate.exe md5 A714CCA9
+Unloaded GLM 01:10:17
+pass 1 O up 01:11:07
+1-O warm-up 2.9s
+1-O edit_04: 2818 in / 1833 out, 40.4s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4777.4, "prompt_per_token_ms": 1.695, "prompt_per_second": 589.9, "predicted_n": 1833, "predicted_ms": 35566.6, "predicted_per_token_ms": 19.403, "predicted_per_second": 51.5, "draft_n": 1837, "draft_n_accepted": 1168}
+1-O edit_13: 2860 in / 1146 out, 24.7s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2711.6, "prompt_per_token_ms": 0.948, "prompt_per_second": 1054.7, "predicted_n": 1146, "predicted_ms": 21864.8, "predicted_per_token_ms": 19.079, "predicted_per_second": 52.4, "draft_n": 1109, "draft_n_accepted": 740}
+1-O edit_16: 2857 in / 851 out, 20.4s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2710.1, "prompt_per_token_ms": 0.949, "prompt_per_second": 1054.2, "predicted_n": 851, "predicted_ms": 17589.5, "predicted_per_token_ms": 20.669, "predicted_per_second": 48.4, "draft_n": 876, "draft_n_accepted": 505}
+1-O edit_21: 2867 in / 2192 out, 45.4s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2726.5, "prompt_per_token_ms": 0.951, "prompt_per_second": 1051.5, "predicted_n": 2192, "predicted_ms": 42623.6, "predicted_per_token_ms": 19.445, "predicted_per_second": 51.4, "draft_n": 2208, "draft_n_accepted": 1391}
+pass 1 O done 01:13:29
+pass 2 X up 01:14:14
+2-X warm-up 1.2s
+2-X edit_04: 2818 in / 1833 out, 40.0s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4864.4, "prompt_per_token_ms": 1.726, "prompt_per_second": 579.3, "predicted_n": 1833, "predicted_ms": 35113.2, "predicted_per_token_ms": 19.156, "predicted_per_second": 52.2, "draft_n": 1835, "draft_n_accepted": 1167}
+2-X edit_13: 2860 in / 1146 out, 24.3s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2720.2, "prompt_per_token_ms": 0.951, "prompt_per_second": 1051.4, "predicted_n": 1146, "predicted_ms": 21518.3, "predicted_per_token_ms": 18.777, "predicted_per_second": 53.3, "draft_n": 1107, "draft_n_accepted": 741}
+2-X edit_16: 2857 in / 851 out, 20.1s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2709.9, "prompt_per_token_ms": 0.949, "prompt_per_second": 1054.3, "predicted_n": 851, "predicted_ms": 17263.3, "predicted_per_token_ms": 20.286, "predicted_per_second": 49.3, "draft_n": 869, "draft_n_accepted": 506}
+2-X edit_21: 2867 in / 2192 out, 45.0s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2728.0, "prompt_per_token_ms": 0.952, "prompt_per_second": 1051.0, "predicted_n": 2192, "predicted_ms": 42187.1, "predicted_per_token_ms": 19.246, "predicted_per_second": 52.0, "draft_n": 2206, "draft_n_accepted": 1390}
+pass 2 X done 01:16:32
+pass 3 X up 01:17:18
+3-X warm-up 0.8s
+3-X edit_04: 2818 in / 1833 out, 39.9s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4714.3, "prompt_per_token_ms": 1.673, "prompt_per_second": 597.8, "predicted_n": 1833, "predicted_ms": 35155.3, "predicted_per_token_ms": 19.179, "predicted_per_second": 52.1, "draft_n": 1835, "draft_n_accepted": 1167}
+3-X edit_13: 2860 in / 1146 out, 24.4s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2727.9, "prompt_per_token_ms": 0.954, "prompt_per_second": 1048.4, "predicted_n": 1146, "predicted_ms": 21542.5, "predicted_per_token_ms": 18.798, "predicted_per_second": 53.2, "draft_n": 1107, "draft_n_accepted": 741}
+3-X edit_16: 2857 in / 851 out, 20.1s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2716.3, "prompt_per_token_ms": 0.951, "prompt_per_second": 1051.8, "predicted_n": 851, "predicted_ms": 17313.8, "predicted_per_token_ms": 20.345, "predicted_per_second": 49.2, "draft_n": 869, "draft_n_accepted": 506}
+3-X edit_21: 2867 in / 2192 out, 45.0s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2730.4, "prompt_per_token_ms": 0.952, "prompt_per_second": 1050.0, "predicted_n": 2192, "predicted_ms": 42177.1, "predicted_per_token_ms": 19.241, "predicted_per_second": 52.0, "draft_n": 2206, "draft_n_accepted": 1390}
+pass 3 X done 01:19:36
+pass 4 O up 01:20:21
+4-O warm-up 0.8s
+4-O edit_04: 2818 in / 1833 out, 40.5s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4757.9, "prompt_per_token_ms": 1.688, "prompt_per_second": 592.3, "predicted_n": 1833, "predicted_ms": 35679.4, "predicted_per_token_ms": 19.465, "predicted_per_second": 51.4, "draft_n": 1837, "draft_n_accepted": 1168}
+4-O edit_13: 2860 in / 1146 out, 24.7s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2718.2, "prompt_per_token_ms": 0.95, "prompt_per_second": 1052.2, "predicted_n": 1146, "predicted_ms": 21868.8, "predicted_per_token_ms": 19.083, "predicted_per_second": 52.4, "draft_n": 1109, "draft_n_accepted": 740}
+4-O edit_16: 2857 in / 851 out, 20.4s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2704.0, "prompt_per_token_ms": 0.946, "prompt_per_second": 1056.6, "predicted_n": 851, "predicted_ms": 17594.9, "predicted_per_token_ms": 20.676, "predicted_per_second": 48.4, "draft_n": 876, "draft_n_accepted": 505}
+4-O edit_21: 2867 in / 2192 out, 45.5s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2726.8, "prompt_per_token_ms": 0.951, "prompt_per_second": 1051.4, "predicted_n": 2192, "predicted_ms": 42658.6, "predicted_per_token_ms": 19.461, "predicted_per_second": 51.4, "draft_n": 2208, "draft_n_accepted": 1391}
+pass 4 O done 01:22:41
+Restore reply: Ready | running: glm-5.3-flash-maya-sycl/ready
+Restored 01:23:26

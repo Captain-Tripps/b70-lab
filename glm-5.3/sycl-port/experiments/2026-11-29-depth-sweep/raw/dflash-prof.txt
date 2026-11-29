@@ -1,0 +1,30 @@
+== depth-up-engine.log
+glm dflash prof (14 rounds, 0 of them no draft: 2.50 drafts, 1.43 accepted a round): draft 22.78 ms | verify window (or the token) 35.36 ms | commit + inject 0.22 ms
+glm dflash pipe (ms a round): anchor enqueue 21.69 | draft wait 1.09 | drafts enqueue 0.06 (0.02 a token) | picks 35.30
+glm dflash prof (256 rounds, 0 of them no draft: 2.55 drafts, 1.47 accepted a round): draft 13.94 ms | verify window (or the token) 36.76 ms | commit + inject 0.12 ms
+glm dflash pipe (ms a round): anchor enqueue 7.32 | draft wait 6.62 | drafts enqueue 0.05 (0.02 a token) | picks 36.72
+glm dflash prof (226 rounds, 0 of them no draft: 2.62 drafts, 1.71 accepted a round): draft 13.49 ms | verify window (or the token) 40.20 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.02 | draft wait 6.47 | drafts enqueue 0.05 (0.02 a token) | picks 40.14
+glm dflash prof (259 rounds, 0 of them no draft: 2.78 drafts, 1.96 accepted a round): draft 13.16 ms | verify window (or the token) 43.57 ms | commit + inject 0.17 ms
+glm dflash pipe (ms a round): anchor enqueue 6.55 | draft wait 6.60 | drafts enqueue 0.05 (0.02 a token) | picks 43.51
+glm dflash prof (284 rounds, 0 of them no draft: 2.65 drafts, 1.71 accepted a round): draft 14.10 ms | verify window (or the token) 42.57 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.66 | draft wait 6.44 | drafts enqueue 0.05 (0.02 a token) | picks 42.51
+glm dflash prof (129 rounds, 0 of them no draft: 2.81 drafts, 2.06 accepted a round): draft 13.99 ms | verify window (or the token) 48.40 ms | commit + inject 0.16 ms
+glm dflash pipe (ms a round): anchor enqueue 7.43 | draft wait 6.56 | drafts enqueue 0.05 (0.02 a token) | picks 48.35
+glm dflash prof (223 rounds, 0 of them no draft: 3.05 drafts, 2.44 accepted a round): draft 13.03 ms | verify window (or the token) 54.25 ms | commit + inject 0.18 ms
+glm dflash pipe (ms a round): anchor enqueue 6.52 | draft wait 6.51 | drafts enqueue 0.06 (0.02 a token) | picks 54.19
+== depth-down-engine.log
+glm dflash prof (14 rounds, 0 of them no draft: 2.50 drafts, 1.43 accepted a round): draft 23.25 ms | verify window (or the token) 35.15 ms | commit + inject 0.21 ms
+glm dflash pipe (ms a round): anchor enqueue 22.21 | draft wait 1.04 | drafts enqueue 0.06 (0.02 a token) | picks 35.09
+glm dflash prof (223 rounds, 0 of them no draft: 3.05 drafts, 2.44 accepted a round): draft 13.31 ms | verify window (or the token) 54.16 ms | commit + inject 0.18 ms
+glm dflash pipe (ms a round): anchor enqueue 6.83 | draft wait 6.48 | drafts enqueue 0.06 (0.02 a token) | picks 54.10
+glm dflash prof (129 rounds, 0 of them no draft: 2.81 drafts, 2.06 accepted a round): draft 14.17 ms | verify window (or the token) 48.33 ms | commit + inject 0.16 ms
+glm dflash pipe (ms a round): anchor enqueue 7.82 | draft wait 6.35 | drafts enqueue 0.05 (0.02 a token) | picks 48.27
+glm dflash prof (284 rounds, 0 of them no draft: 2.65 drafts, 1.71 accepted a round): draft 14.19 ms | verify window (or the token) 42.45 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.79 | draft wait 6.39 | drafts enqueue 0.05 (0.02 a token) | picks 42.39
+glm dflash prof (259 rounds, 0 of them no draft: 2.78 drafts, 1.96 accepted a round): draft 13.40 ms | verify window (or the token) 43.40 ms | commit + inject 0.17 ms
+glm dflash pipe (ms a round): anchor enqueue 6.94 | draft wait 6.46 | drafts enqueue 0.06 (0.02 a token) | picks 43.34
+glm dflash prof (226 rounds, 0 of them no draft: 2.62 drafts, 1.71 accepted a round): draft 13.56 ms | verify window (or the token) 40.09 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.05 | draft wait 6.50 | drafts enqueue 0.05 (0.02 a token) | picks 40.04
+glm dflash prof (256 rounds, 0 of them no draft: 2.55 drafts, 1.47 accepted a round): draft 13.97 ms | verify window (or the token) 36.75 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.50 | draft wait 6.47 | drafts enqueue 0.05 (0.02 a token) | picks 36.70

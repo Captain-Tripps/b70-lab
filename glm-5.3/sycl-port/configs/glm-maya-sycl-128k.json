@@ -1,5 +1,5 @@
 {
-  "exe": "<work>\\rt-glm-dflash-q6recenter-20261128\\generate.exe",
+  "exe": "<work>\\rt-glm-dflash-xmx-20261129\\generate.exe",
   "args": [
     "--glm-pack",
     "<work>\\glm-m\\pack",
@@ -43,7 +43,8 @@
     "STRATA_GLM_WIN_REPLAY": "0",
     "STRATA_GLM_DFLASH_MIN": "2",
     "STRATA_GLM_DFLASH_CUM": "0.75",
-    "STRATA_GLM_DFLASH_PROF": "1"
+    "STRATA_GLM_DFLASH_PROF": "1",
+    "STRATA_GLM_DFLASH_XMX": "1"
   },
   "lib_dirs": [
     "<work>\\rt-live",

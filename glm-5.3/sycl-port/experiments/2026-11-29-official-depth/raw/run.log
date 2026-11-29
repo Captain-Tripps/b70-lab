@@ -1,0 +1,12 @@
+32768 D 030217-01: prompt 32760 (cache 0) 2087.9 tok/s | decode 1024 at 46.3 tok/s | drafts 586/1026 | 38.1s length
+32768 P 030217-02: prompt 32760 (cache 0) 2079.9 tok/s | decode 1024 at 28.4 tok/s | drafts 0/0 | 52.1s length
+32768 P 030217-03: prompt 32760 (cache 0) 2081.1 tok/s | decode 1024 at 28.3 tok/s | drafts 0/0 | 52.2s length
+32768 D 030217-04: prompt 32760 (cache 0) 2080.6 tok/s | decode 1024 at 46.9 tok/s | drafts 607/1050 | 37.9s length
+65536 D 030217-05: prompt 65527 (cache 0) 2164.4 tok/s | decode 1024 at 47.1 tok/s | drafts 623/966 | 52.4s length
+65536 P 030217-06: prompt 65527 (cache 0) 2162.0 tok/s | decode 1024 at 27.3 tok/s | drafts 0/0 | 68.2s length
+65536 P 030217-07: prompt 65527 (cache 0) 2166.6 tok/s | decode 1024 at 27.4 tok/s | drafts 0/0 | 68.1s length
+65536 D 030217-08: prompt 65527 (cache 0) 2166.2 tok/s | decode 1024 at 44.5 tok/s | drafts 583/1025 | 53.7s length
+127000 D 030217-09: prompt 126991 (cache 0) 2099.2 tok/s | decode 1024 at 41.3 tok/s | drafts 578/1014 | 85.9s length
+127000 P 030217-10: prompt 126991 (cache 0) 2096.4 tok/s | decode 1024 at 25.6 tok/s | drafts 0/0 | 102.3s length
+127000 P 030217-11: prompt 126991 (cache 0) 2099.2 tok/s | decode 1024 at 25.5 tok/s | drafts 0/0 | 101.7s length
+127000 D 030217-12: prompt 126991 (cache 0) 2100.0 tok/s | decode 1024 at 40.7 tok/s | drafts 568/1041 | 86.6s length

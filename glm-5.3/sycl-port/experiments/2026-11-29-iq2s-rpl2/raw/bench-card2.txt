@@ -1,0 +1,70 @@
+device: Intel(R) Arc(TM) Pro B70 Graphics
+pci: 0000:87:00.0
+live replica vs CPU reference: max |err| / max |ref| = 2.03e-04 OK
+u16   t1 r2 c1   bit-exact vs live: yes (0 of 16384 differ)
+u16g  t2 r2 c1   bit-exact vs live: yes (0 of 16384 differ)
+split t3 r2 c1   bit-exact vs live: yes (0 of 16384 differ)
+live  t0 r4 c1   bit-exact vs live: yes (0 of 16384 differ)
+u16   t1 r4 c1   bit-exact vs live: yes (0 of 16384 differ)
+live  t0 r2 c2   bit-exact vs live: yes (0 of 16384 differ)
+u16   t1 r2 c2   bit-exact vs live: yes (0 of 16384 differ)
+u16   t1 r2 c4   bit-exact vs live: yes (0 of 16384 differ)
+AL    t0 r2      bit-exact vs live: yes (0 of 16384 differ)
+AL    t1 r2      bit-exact vs live: yes (0 of 16384 differ)
+AL    t3 r2      bit-exact vs live: yes (0 of 16384 differ)
+AL    t0 r4      bit-exact vs live: yes (0 of 16384 differ)
+AL    t1 r4      bit-exact vs live: yes (0 of 16384 differ)
+ALF   t0 r2      bit-exact vs live: yes (0 of 16384 differ)
+ALF   t1 r2      bit-exact vs live: yes (0 of 16384 differ)
+ALF   t0 r4      bit-exact vs live: yes (0 of 16384 differ)
+ALF   t1 r4      bit-exact vs live: yes (0 of 16384 differ)
+IMM   t0 r2      bit-exact vs live: NO (12266 of 16384 differ)
+IMM   t0 r4      bit-exact vs live: NO (12266 of 16384 differ)
+IMM   t3 r2      bit-exact vs live: NO (12266 of 16384 differ)
+RPL sg16 ks1     vs live: max |diff| / max |ref| = 1.87e-07 (7732 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL sg16 ks2     vs live: max |diff| / max |ref| = 1.24e-07 (8823 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL sg16 ks4     vs live: max |diff| / max |ref| = 1.24e-07 (8948 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL sg32 ks1     vs live: max |diff| / max |ref| = 1.87e-07 (7732 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL sg32 ks2     vs live: max |diff| / max |ref| = 1.24e-07 (8823 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL sg32 ks4     vs live: max |diff| / max |ref| = 1.24e-07 (8948 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL2 sg16 ks1    vs live: max |diff| / max |ref| = 1.87e-07 (7250 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL2 sg16 ks2    vs live: max |diff| / max |ref| = 1.40e-07 (8643 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL2 sg16 ks4    vs live: max |diff| / max |ref| = 1.24e-07 (8677 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL2 sg32 ks1    vs live: max |diff| / max |ref| = 1.87e-07 (7250 of 32768 identical); vs CPU ref 2.03e-04 OK
+RPL2 sg32 ks2    vs live: max |diff| / max |ref| = 1.40e-07 (8643 of 32768 identical); vs CPU ref 2.03e-04 OK
+
+arm                med1 us   med2 us     GB/s  vs live
+live  t0 r2 c1      127.81    126.88    337.6   1.000x
+u16   t1 r2 c1      150.83    150.10    285.7   0.846x
+u16g  t2 r2 c1      160.62    159.90    268.3   0.795x
+split t3 r2 c1      131.25    130.52    328.5   0.973x
+live  t0 r4 c1      127.50    126.98    337.9   1.001x
+u16   t1 r4 c1      145.62    145.52    295.4   0.875x
+live  t0 r2 c2      126.25    126.14    340.7   1.009x
+u16   t1 r2 c2      149.06    148.75    288.7   0.855x
+u16   t1 r2 c4      148.65    148.44    289.5   0.857x
+AL    t0 r2         134.79    134.38    319.5   0.946x
+AL    t1 r2         165.10    164.79    260.7   0.772x
+AL    t3 r2         134.69    134.48    319.5   0.946x
+AL    t0 r4         133.12    133.02    323.1   0.957x
+AL    t1 r4         159.17    158.96    270.3   0.801x
+ALF   t0 r2         132.60    132.40    324.5   0.961x
+ALF   t1 r2         162.08    161.77    265.5   0.786x
+ALF   t0 r4         130.42    130.10    330.1   0.978x
+ALF   t1 r4         156.67    156.25    274.8   0.814x
+IMM   t0 r2         126.88    126.25    339.7   1.006x  NOT EXACT
+IMM   t0 r4         125.21    124.58    344.3   1.020x  NOT EXACT
+IMM   t3 r2         129.17    129.06    333.0   0.986x  NOT EXACT
+RPL sg16 ks1        303.33    301.88    142.1   0.421x
+RPL sg16 ks2        415.21    414.79    103.6   0.307x
+RPL sg16 ks4        345.83    345.62    124.4   0.368x
+RPL sg32 ks1        492.81    485.21     87.9   0.260x
+RPL sg32 ks2        635.31    630.10     68.0   0.201x
+RPL sg32 ks4        839.48    839.58     51.2   0.152x
+RPL2 sg16 ks1       228.96    228.65    187.9   0.557x
+RPL2 sg16 ks2       214.58    214.17    200.6   0.594x
+RPL2 sg16 ks4       203.65    203.44    211.2   0.626x
+RPL2 sg32 ks1       350.10    350.00    122.8   0.364x
+RPL2 sg32 ks2       496.25    498.75     86.4   0.256x
+DIAG nolookup       119.90    119.58    359.1   1.064x
+DIAG peak-read       82.29     82.19    522.8   1.548x

@@ -1,8 +1,9 @@
-# An XMX kernel for the DFlash2 drafter's Q8_0 products (2026-11-29, fixture only)
+# An XMX kernel for the DFlash2 drafter's Q8_0 products (2026-11-29)
 
 **On one B70, an int8 matrix-engine kernel runs the drafter's 8-column Q8_0 products 1.6-2.6x faster than the
-engine's kernel: 540-580 GB/s against 300-350 on the large shapes. Per round that is ~3.4 ms of layer products down to
-~1.9 ms, about 3% of decode, if it holds in the engine. Not in the engine yet.**
+engine's kernel: 540-580 GB/s against 300-350 on the large shapes. In the engine, behind `STRATA_GLM_DFLASH_XMX=1`, it
+takes the draft from 13.3 to 11.8 ms a round and served decode on the EIC copy-edit replays from 19.549 to 19.285
+ms/tok (-1.35%), with identical outputs. Live since 2026-11-29 02:54 CT.** [In the engine](#in-the-engine).
 
 The DFlash2 drafter drafts a block of 8 positions in one pass, so each of its products multiplies a dense Q8_0 matrix
 by 8 activation columns. The port runs them on the dp4a kernel (`mvc_launch<8>`, `mvc_kernel_t<8, 8, R = 2>` in
@@ -54,6 +55,93 @@ an estimate from the fixture. The engine number will come from a served A/B.
 This corrects the 2026-11-28 estimate: the layer products are ~3.44 ms a round (plus 0.12 ms of 2-column launches) at
 ~51% of the memory's speed, not ~3.85 ms at ~46%.
 
+## In the engine
+
+[`engine/glm_dflash_xmx.hpp`](engine/glm_dflash_xmx.hpp) holds the kernel, the host repack and a dense activation
+quantizer. [`engine/dflash-xmx-patch.py`](engine/dflash-xmx-patch.py) wires it into `src/core/glm_dflash.dp.cpp`
+([diff](engine/glm_dflash.dp.cpp.diff), 263 lines) on Codex's live tree (the Q6_K recentering build). With
+`STRATA_GLM_DFLASH_XMX` unset or `0` the engine runs as before.
+
+- **Weights.** The 45 layer matrices (q, k, v, output, both conv projections, gate, up, down of 5 layers) and `fc`
+  are repacked on the host before upload, in the same bytes. The load fails if any of them is not Q8_0 in a usable
+  shape, so nothing runs half-converted. The head (the target's own Q6_K output head) and the selector are untouched.
+- **Activations.** The quantize steps in front of those products write int8 `q[K]` then float `d[K / 32]` per
+  column: 36 bytes per 32 values, the same as q8_1, so the existing buffers and column strides hold it. Each column
+  starts 64-byte aligned for every width the drafter uses. The q8_1 quantize ahead of the head is unchanged.
+- **Dispatch.** A small wrapper sends jobs whose weights are repacked to `dflash_xmx::mv` (several jobs in one launch,
+  any column count: a tile of 8 columns, the last one shifted back so it never reads past the job), and the rest to
+  `glmf::mv` as before. That covers the draft's six products a layer and the injection's `fc` and context K / V
+  (chunks of up to 16 columns). Alpha, bias, column strides and the skip flag are honored. Drafts are enqueued from the
+  drafter's own thread, which never sets a skip flag, so none is passed: the same as what `glmf::mv` reads there.
+- **KS = 8** for every shape: within ~3% of each shape's best in the fixture, and it lets jobs of different shapes
+  share one launch.
+
+### The header against a CPU reference
+
+[`engine/xmx-eng-check.cpp`](engine/xmx-eng-check.cpp) includes the same header and links the live `maya_all.lib`
+([raw](raw/engine-header-check.txt), card 3, GLM unloaded):
+
+- the dense quantizer: every byte and scale identical to a CPU copy of its rule, including an all-zero block;
+- the products for `n_in` x `n_out` 4096 x 4096, 4096 x 1024, 4096 x 12288, 12288 x 4096 and 20480 x 4096 (`fc`), every
+  column count from 1 to 16, alpha, bias and a padded `y` stride: max error 1.2-2.5e-7 of the largest output, nothing
+  written outside a job;
+- three jobs in one launch (q / k / v, 7 columns): 1.5e-7;
+- the skip flag set: nothing written.
+
+One round's layer products (5 layers, the drafter's shapes and order, 8 columns, each quantize included):
+
+| Path | us a round |
+|---|---:|
+| q8_1 quantize + `glmf::mv` (the engine) | 3,407 / 3,408 |
+| dense quantize + `dflash_xmx::mv` | 2,221 / 2,221 |
+
+That is 1.19 ms a round, less than the 1.5 ms from the per-shape table: the quantize steps and launches don't shrink.
+The engine path's 3.41 ms matches the PTI-profiled 3.44.
+
+### Served A/B
+
+[`engine/xmx-ab.ps1`](engine/xmx-ab.ps1) on Zeus: one exe (`generate.exe` MD5 `a714cca9`), the switch off (O) and on
+(X), order O X X O, each pass a fresh server on the live config replaying the same four EIC copy-edit requests (~2.8k
+tokens in, temperature 0.2, seed fixed). GLM unloaded from llama-swap during the run and restored after.
+
+| Request | Tokens | O ms/tok (passes 1, 4) | X ms/tok (passes 2, 3) | Change |
+|---|---:|---|---|---:|
+| edit_04 | 1,833 | 19.403 / 19.465 | 19.156 / 19.179 | -1.37% |
+| edit_13 | 1,146 | 19.079 / 19.083 | 18.777 / 18.798 | -1.54% |
+| edit_16 | 851 | 20.669 / 20.676 | 20.286 / 20.345 | -1.73% |
+| edit_21 | 2,192 | 19.445 / 19.461 | 19.246 / 19.241 | -1.08% |
+| All | 6,022 | 19.549 | 19.285 | **-1.35%** |
+
+- **Output:** content and reasoning identical across all four passes of every request.
+- **Drafts:** accepted drafts moved by at most one a request (the drafter's float rounding); 2,218 rounds in both
+  arms.
+- **The engine's profile** ([raw](raw/engine-dflash-prof.txt)): draft 13.0-13.6 -> 11.5-12.0 ms a round. The verify
+  window grows by 0.7-1.0 ms, because card 0 now starts it sooner.
+
+The gain is what the [draft-wait measurement](../2026-11-29-draft-wait/) predicts for a draft ~1.45 ms faster: card 0
+waits ~0.85 ms less a round, and the round keeps ~0.72 ms of it (85%).
+
+## Live
+
+Live since 2026-11-29 02:54 CT ([`live/go-live.ps1`](live/go-live.ps1), [log](raw/live-run.log)):
+
+- the A/B's exe (MD5 `a714cca9`) copied unchanged to a new runtime dir, `rt-glm-dflash-xmx-20261129`;
+- the config's `exe` pointed at it and `STRATA_GLM_DFLASH_XMX=1` added, nothing else (backup
+  `.bak-pre-dflash-xmx-20261129`);
+- GLM reloaded in llama-swap and six EIC copy-edit requests replayed through it ([raw](raw/live-results.jsonl)).
+
+The engine runs the new exe and logs "Q8_0 products on XMX (46 matrices)". The four A/B requests gave the A/B's
+content and reasoning hashes at its speed:
+
+| Request | A/B X ms/tok | Live ms/tok |
+|---|---|---:|
+| edit_04 | 19.156 / 19.179 | 19.164 |
+| edit_13 | 18.777 / 18.798 | 18.766 |
+| edit_16 | 20.286 / 20.345 | 20.288 |
+| edit_21 | 19.246 / 19.241 | 19.169 |
+
+Rollback: copy the backup over the config and unload GLM in llama-swap.
+
 ## Also measured, not kept
 
 - **Reading the existing layouts in place:**
@@ -80,10 +168,14 @@ This corrects the 2026-11-28 estimate: the layer products are ~3.44 ms a round (
   `bias`, `y_cstride`, several jobs in one launch, and the skip flag every kernel reads first.
 - **A served A/B** on the EIC copy-edit replays: decode time, acceptance per round, and identical output.
 
-The Q6_K head (154,880 x 4096, 2.75 ms a round at ~31% of the memory's speed) is the next product. Its 16-value
-sub-blocks have their own scales, which one 32-deep int8 matrix op cannot apply. That needs a different tile plan.
+All four are done ([In the engine](#in-the-engine)). The Q6_K head (154,880 x 4096, 2.75 ms a round at ~31% of the
+memory's speed) is the next product. Its 16-value sub-blocks have their own scales, which one 32-deep int8 matrix op
+cannot apply. That needs a different tile plan: [HEAD-DESIGN.md](HEAD-DESIGN.md).
 
 ## Files
+
+- [`engine/`](engine/): the engine header, the patch and its diff, the header check, the build scripts and the served
+  A/B.
 
 - [`drafter-mvc-bench.cpp`](drafter-mvc-bench.cpp): the fixture (MD5 `541da2c8`). Its kernels:
   - `xmx_q8_0_nc8` (the XMX kernel);

@@ -1,0 +1,44 @@
+== engine-1-T0.log
+glm dflash prof (2 rounds, 0 of them no draft: 2.00 drafts, 0.50 accepted a round): draft 83.43 ms | verify window (or the token) 18.49 ms | commit + inject 0.63 ms
+glm dflash pipe (ms a round): anchor enqueue 83.33 | draft wait 0.10 | drafts enqueue 0.05 (0.03 a token) | picks 18.44
+glm dflash prof (666 rounds, 0 of them no draft: 2.76 drafts, 1.75 accepted a round): draft 13.47 ms | verify window (or the token) 39.84 ms | commit + inject 0.15 ms
+glm dflash pipe (ms a round): anchor enqueue 7.18 | draft wait 6.28 | drafts enqueue 0.05 (0.02 a token) | picks 39.79
+glm dflash prof (406 rounds, 0 of them no draft: 2.73 drafts, 1.82 accepted a round): draft 13.03 ms | verify window (or the token) 40.53 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.60 | draft wait 6.43 | drafts enqueue 0.05 (0.02 a token) | picks 40.48
+glm dflash prof (346 rounds, 0 of them no draft: 2.53 drafts, 1.46 accepted a round): draft 13.57 ms | verify window (or the token) 36.95 ms | commit + inject 0.13 ms
+glm dflash pipe (ms a round): anchor enqueue 7.17 | draft wait 6.40 | drafts enqueue 0.05 (0.02 a token) | picks 36.90
+glm dflash prof (801 rounds, 0 of them no draft: 2.76 drafts, 1.74 accepted a round): draft 13.13 ms | verify window (or the token) 39.77 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.66 | draft wait 6.47 | drafts enqueue 0.05 (0.02 a token) | picks 39.73
+== engine-2-D2.log
+glm dflash prof (2 rounds, 0 of them no draft: 2.00 drafts, 0.50 accepted a round): draft 24.75 ms | verify window (or the token) 31.81 ms | commit + inject 0.47 ms
+glm dflash pipe (ms a round): anchor enqueue 22.64 | draft wait 2.10 | drafts enqueue 0.04 (0.02 a token) | picks 31.77
+glm dflash prof (666 rounds, 0 of them no draft: 2.76 drafts, 1.75 accepted a round): draft 15.44 ms | verify window (or the token) 39.34 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.12 | draft wait 8.32 | drafts enqueue 0.05 (0.02 a token) | picks 39.28
+glm dflash prof (406 rounds, 0 of them no draft: 2.73 drafts, 1.82 accepted a round): draft 15.21 ms | verify window (or the token) 39.99 ms | commit + inject 0.15 ms
+glm dflash pipe (ms a round): anchor enqueue 6.72 | draft wait 8.49 | drafts enqueue 0.05 (0.02 a token) | picks 39.94
+glm dflash prof (346 rounds, 0 of them no draft: 2.53 drafts, 1.46 accepted a round): draft 15.77 ms | verify window (or the token) 36.32 ms | commit + inject 0.12 ms
+glm dflash pipe (ms a round): anchor enqueue 7.26 | draft wait 8.52 | drafts enqueue 0.05 (0.02 a token) | picks 36.27
+glm dflash prof (801 rounds, 0 of them no draft: 2.76 drafts, 1.74 accepted a round): draft 15.42 ms | verify window (or the token) 39.17 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.01 | draft wait 8.41 | drafts enqueue 0.05 (0.02 a token) | picks 39.12
+== engine-3-D2.log
+glm dflash prof (2 rounds, 0 of them no draft: 2.00 drafts, 0.50 accepted a round): draft 24.31 ms | verify window (or the token) 33.05 ms | commit + inject 0.76 ms
+glm dflash pipe (ms a round): anchor enqueue 22.22 | draft wait 2.09 | drafts enqueue 0.03 (0.02 a token) | picks 33.02
+glm dflash prof (666 rounds, 0 of them no draft: 2.76 drafts, 1.75 accepted a round): draft 15.54 ms | verify window (or the token) 39.40 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 7.24 | draft wait 8.29 | drafts enqueue 0.05 (0.02 a token) | picks 39.35
+glm dflash prof (406 rounds, 0 of them no draft: 2.73 drafts, 1.82 accepted a round): draft 15.26 ms | verify window (or the token) 40.00 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.92 | draft wait 8.35 | drafts enqueue 0.06 (0.02 a token) | picks 39.94
+glm dflash prof (346 rounds, 0 of them no draft: 2.53 drafts, 1.46 accepted a round): draft 15.80 ms | verify window (or the token) 36.33 ms | commit + inject 0.12 ms
+glm dflash pipe (ms a round): anchor enqueue 7.37 | draft wait 8.43 | drafts enqueue 0.05 (0.02 a token) | picks 36.27
+glm dflash prof (801 rounds, 0 of them no draft: 2.76 drafts, 1.74 accepted a round): draft 15.37 ms | verify window (or the token) 39.22 ms | commit + inject 0.13 ms
+glm dflash pipe (ms a round): anchor enqueue 6.87 | draft wait 8.50 | drafts enqueue 0.05 (0.02 a token) | picks 39.17
+== engine-4-T0.log
+glm dflash prof (2 rounds, 0 of them no draft: 2.00 drafts, 0.50 accepted a round): draft 21.93 ms | verify window (or the token) 33.26 ms | commit + inject 0.68 ms
+glm dflash pipe (ms a round): anchor enqueue 21.83 | draft wait 0.10 | drafts enqueue 0.02 (0.01 a token) | picks 33.23
+glm dflash prof (666 rounds, 0 of them no draft: 2.76 drafts, 1.75 accepted a round): draft 13.28 ms | verify window (or the token) 39.89 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.89 | draft wait 6.39 | drafts enqueue 0.06 (0.02 a token) | picks 39.83
+glm dflash prof (406 rounds, 0 of them no draft: 2.73 drafts, 1.82 accepted a round): draft 13.09 ms | verify window (or the token) 40.50 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.70 | draft wait 6.39 | drafts enqueue 0.05 (0.02 a token) | picks 40.44
+glm dflash prof (346 rounds, 0 of them no draft: 2.53 drafts, 1.46 accepted a round): draft 13.64 ms | verify window (or the token) 36.85 ms | commit + inject 0.12 ms
+glm dflash pipe (ms a round): anchor enqueue 7.19 | draft wait 6.46 | drafts enqueue 0.05 (0.02 a token) | picks 36.80
+glm dflash prof (801 rounds, 0 of them no draft: 2.76 drafts, 1.74 accepted a round): draft 13.21 ms | verify window (or the token) 39.73 ms | commit + inject 0.14 ms
+glm dflash pipe (ms a round): anchor enqueue 6.78 | draft wait 6.44 | drafts enqueue 0.05 (0.02 a token) | picks 39.68
