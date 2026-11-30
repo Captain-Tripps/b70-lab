@@ -1,0 +1,263 @@
+--- a/src/core/glm_dflash.dp.cpp	2026-11-28 20:55:50.000000000 -0600
++++ b/src/core/glm_dflash.dp.cpp	2026-11-29 01:24:59.686531400 -0600
+@@ -29,6 +29,7 @@
+ #include "strata/core/glm_model.hpp"
+ #include "strata/kernels/glm_fast.hpp"
+ #include "strata/kernels/iq_kernels.hpp"
++#include "glm_dflash_xmx.hpp"   // STRATA_GLM_DFLASH_XMX
+ 
+ #include "ggml.h"
+ 
+@@ -42,6 +43,7 @@
+ #include <functional>
+ #include <mutex>
+ #include <thread>
++#include <unordered_set>
+ #include <utility>
+ #include <vector>
+ 
+@@ -942,6 +944,10 @@
+     int sel_type = 0;
+     void* arena = nullptr;
+     size_t arena_bytes = 0;
++    // STRATA_GLM_DFLASH_XMX=1: these weights (the layers' and fc, Q8_0) hold dflash_xmx's tile layout, and the
++    // activations their products read are dense (dflash_xmx::quantize_dense)
++    bool xmx = false;
++    std::unordered_set<const void*> xw;
+     // the K/V ring: per layer ring x (n_kv x 128) FP16 keys and values; kv_pos[slot]: the position held (-1 none)
+     sycl::half *Kr = nullptr, *Vr = nullptr;
+     long long* kv_pos = nullptr;
+@@ -1112,7 +1118,7 @@
+                                "reads trunk layers %s; %.0f MB on CUDA%d",
+                   m.n_layer, m.E, m.n_head, m.n_kv, m.block, m.window, m.top_k, m.rank, t.c_str(),
+                   (double) bytes() / 1048576.0, m.dev);
+-    return b;
++    return std::string(b) + (m.xmx ? "; Q8_0 products on XMX (" + std::to_string(m.xw.size()) + " matrices)" : "");
+ }
+ 
+ bool GlmDflash::load(const std::string& path, int dev, std::string& err) {
+@@ -1206,6 +1212,19 @@
+         ts.push_back(&t);
+         total += al(tbytes(t));
+     }
++    // STRATA_GLM_DFLASH_XMX=1: the layers' matrices and fc (every product that reads them takes dense activations)
++    m.xmx = [] {
++        const char* v = getenv("STRATA_GLM_DFLASH_XMX");
++        return v != nullptr && std::atoi(v) != 0;
++    }();
++    std::unordered_set<std::string> xnames;
++    if (m.xmx) {
++        xnames.insert("fc.weight");
++        for (int il = 0; il < m.n_layer; ++il)
++            for (const char* n : {"attn_q", "attn_k", "attn_v", "attn_output", "attn_conv_proj", "ffn_conv_proj",
++                                  "ffn_gate", "ffn_up", "ffn_down"})
++                xnames.insert("blk." + std::to_string(il) + "." + n + ".weight");
++    }
+     /*
+     DPCT1093:52: The "dev" device may be not the one intended for use. Adjust
+     the selected device if needed.
+@@ -1231,8 +1250,18 @@
+             memory. If the memory is not pageable, call wait() on event return
+             by memcpy API to ensure synchronization behavior.
+             */
++            const void* src = G.tensor_data(*t);
++            std::vector<uint8_t> tiles;
++            if (m.xmx && xnames.count(t->name) != 0 && (int) t->type == 8 && t->shape.size() == 2 &&
++                strata::dflash_xmx::packable((int64_t) t->shape[0], (int64_t) t->shape[1])) {
++                tiles.resize(b);
++                strata::dflash_xmx::repack_q8_0((const uint8_t*) src, tiles.data(), (int) t->shape[0],
++                                                (int) t->shape[1]);
++                src = tiles.data();
++                m.xw.insert(p);
++            }
+             if (!ck(DPCT_CHECK_ERROR(dpct::get_in_order_queue().memcpy(
+-                        p, G.tensor_data(*t), b).wait()),
++                        p, src, b).wait()),
+                     "weights upload", err)) return false;
+             at[t->name] = {p, t};
+             p += al(b);
+@@ -1307,6 +1336,23 @@
+             !mat(P + "ffn_up.weight", m.E, m.n_ff, Ly.up) || !mat(P + "ffn_down.weight", m.n_ff, m.E, Ly.down))
+             return false;
+     }
++    if (m.xmx) {   // every product that will read dense activations must have taken the tile layout
++        std::vector<std::pair<std::string, const Impl::Mat*>> need{{"fc.weight", &m.fc}};
++        for (int il = 0; il < m.n_layer; ++il) {
++            const auto& Ly = m.L[(size_t) il];
++            const std::string P = "blk." + std::to_string(il) + ".";
++            for (const auto& [n, w] : std::initializer_list<std::pair<const char*, const Impl::Mat*>>{
++                     {"attn_q", &Ly.q}, {"attn_k", &Ly.k}, {"attn_v", &Ly.v}, {"attn_output", &Ly.o},
++                     {"attn_conv_proj", &Ly.attn_conv}, {"ffn_conv_proj", &Ly.ffn_conv}, {"ffn_gate", &Ly.gate},
++                     {"ffn_up", &Ly.up}, {"ffn_down", &Ly.down}})
++                need.push_back({P + n + ".weight", w});
++        }
++        for (const auto& [n, w] : need)
++            if (m.xw.count(w->w) == 0) {
++                err = "glm dflash: STRATA_GLM_DFLASH_XMX=1 needs " + n + " in Q8_0 (n_in % 32, n_out % 16)";
++                return false;
++            }
++    }
+     // ---- the ring
+     const size_t ring_b = (size_t)m.n_layer * m.ring * kvd * sizeof(sycl::half);
+     if (!ck(DPCT_CHECK_ERROR(m.Kr = (sycl::half *)sycl::malloc_device(
+@@ -1515,9 +1561,46 @@
+     return type == gf::kTypeF32 || type == gf::kTypeBF16 ? x : nullptr;
+ }
+ 
++// glmf::mv, except jobs whose weights are in `xw` (dflash_xmx's tile layout, dense activations): those go to the
++// matrix engine in one launch.  No skip flag: drafts are enqueued from the drafter's own thread (and decode_dflash's),
++// which never set one, so glmf::mv reads none for them either.
++static bool dmv(const std::unordered_set<const void*>* xw, const gf::MvJob* jobs, int n, dpct::queue_ptr s) {
++    if (xw == nullptr || xw->empty()) return gf::mv(jobs, n, s);
++    gf::MvJob rest[gf::kMaxMvJobs];
++    strata::dflash_xmx::Job xj[strata::dflash_xmx::kMaxJobs];
++    int nr = 0, nx = 0;
++    for (int i = 0; i < n; ++i) {
++        const gf::MvJob& j = jobs[i];
++        if (xw->count(j.w) != 0) {
++            strata::dflash_xmx::Job& x = xj[nx++];
++            x.w = (const uint8_t*) j.w;
++            x.xq = (const uint8_t*) j.xq;
++            x.y = j.y;
++            x.bias = j.bias;
++            x.alpha = j.alpha;
++            x.n_in = j.n_in;
++            x.n_out = j.n_out;
++            x.ncol = j.ncol;
++            x.xq_cs = j.ncol > 1 ? j.xq_cstride : (int64_t) j.n_in / 32 * 36;
++            x.y_cs = j.ncol > 1 ? j.y_cstride : (int64_t) j.n_out;
++        } else
++            rest[nr++] = j;
++    }
++    if (nx > 0) strata::dflash_xmx::mv(xj, nx, nullptr, *s);
++    return nr == 0 || gf::mv(rest, nr, s);
++}
++
++// q8_1 of ncol rows of K values, or dflash_xmx's dense layout (the same bytes) for tile-layout products
++static void qz(bool dense, const float* x, void* xq, int ncol, int K, dpct::queue_ptr s) {
++    if (dense)
++        strata::dflash_xmx::quantize_dense(x, xq, ncol, K, *s);
++    else
++        gf::quantize_q8_1(x, xq, ncol * K, s);
++}
++
+ // mv over `cols` columns in pieces of kMaxMvCols
+ static bool mv_cols(gf::MvJob j, int cols, size_t xq_s, size_t xf_s, size_t y_s,
+-                    dpct::queue_ptr s) {
++                    dpct::queue_ptr s, const std::unordered_set<const void*>* xw = nullptr) {
+     for (int c0 = 0; c0 < cols; c0 += gf::kMaxMvCols) {
+         gf::MvJob jj = j;
+         jj.approx = true;   // the drafter's ring: float rounding may differ (tensor-core GEMVs)
+@@ -1528,7 +1611,7 @@
+         if (jj.xq) jj.xq = (const uint8_t*) j.xq + (size_t) c0 * xq_s;
+         if (jj.xf) jj.xf = j.xf + (size_t) c0 * xf_s;
+         jj.y = j.y + (size_t) c0 * y_s;
+-        if (!gf::mv(&jj, 1, s)) return false;
++        if (!dmv(xw, &jj, 1, s)) return false;
+     }
+     return true;
+ }
+@@ -1635,9 +1718,9 @@
+                     });
+             });
+         }
+-        gf::quantize_q8_1(m.feat, m.fq, n * KE, s);
++        qz(m.xmx, m.feat, m.fq, n, KE, s);
+         if (!mv_cols({m.fc.w, m.fq, xf_for(m.fc.type, m.feat), m.g, nullptr, 1.0f, m.fc.type, KE, m.E}, n, m.q8(KE),
+-                     KE, m.E, s)) {
++                     KE, m.E, s, &m.xw)) {
+             err = "glm dflash: fc";
+             return false;
+         }
+@@ -1667,13 +1750,13 @@
+                         });
+             });
+         }
+-        gf::quantize_q8_1(m.gn, m.gq, n * m.E, s);
++        qz(m.xmx, m.gn, m.gq, n, m.E, s);
+         for (int il = 0; il < m.n_layer; ++il) {
+             const auto& Ly = m.L[(size_t) il];
+             if (!mv_cols({Ly.k.w, m.gq, xf_for(Ly.k.type, m.gn), m.kc, nullptr, 1.0f, Ly.k.type, m.E, kvd}, n,
+-                         m.q8(m.E), m.E, kvd, s) ||
++                         m.q8(m.E), m.E, kvd, s, &m.xw) ||
+                 !mv_cols({Ly.v.w, m.gq, xf_for(Ly.v.type, m.gn), m.vc, nullptr, 1.0f, Ly.v.type, m.E, kvd}, n,
+-                         m.q8(m.E), m.E, kvd, s)) {
++                         m.q8(m.E), m.E, kvd, s, &m.xw)) {
+                 err = "glm dflash: context K / V";
+                 return false;
+             }
+@@ -1852,9 +1935,9 @@
+             });
+         }
+         if (il == 0) dump("h0", m.h, (size_t) B * E, s), dump("x0", m.x, (size_t) B * E, s);
+-        gf::quantize_q8_1(m.x, m.xq, B * E, s);
++        qz(m.xmx, m.x, m.xq, B, E, s);
+         gf::MvJob jc = cols(job(Ly.attn_conv, m.xq, m.x, m.cbuf), B, m.q8(E), cd);
+-        if (!gf::mv(&jc, 1, s)) { err = "glm dflash: attn conv proj"; return false; }
++        if (!dmv(&m.xw, &jc, 1, s)) { err = "glm dflash: attn conv proj"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+@@ -1877,11 +1960,11 @@
+             });
+         }
+         if (il == 0) dump("c0", m.cbuf, (size_t) B * cd, s), dump("xc0", m.xc, (size_t) B * E, s);
+-        gf::quantize_q8_1(m.xc, m.xq, B * E, s);
++        qz(m.xmx, m.xc, m.xq, B, E, s);
+         gf::MvJob j3[3] = {cols(job(Ly.q, m.xq, m.xc, m.q), B, m.q8(E), qd),
+                            cols(job(Ly.k, m.xq, m.xc, m.kb), B, m.q8(E), kvd),
+                            cols(job(Ly.v, m.xq, m.xc, m.vb), B, m.q8(E), kvd)};
+-        if (!gf::mv(j3, 3, s)) { err = "glm dflash: q / k / v"; return false; }
++        if (!dmv(&m.xw, j3, 3, s)) { err = "glm dflash: q / k / v"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+@@ -2028,9 +2111,9 @@
+             });
+         }
+         if (il == 0) dump("a0", m.a, (size_t) B * qd, s);
+-        gf::quantize_q8_1(m.a, m.aq, B * qd, s);
++        qz(m.xmx, m.a, m.aq, B, qd, s);
+         gf::MvJob jo = cols(job(Ly.o, m.aq, m.a, m.o), B, m.q8(qd), E);
+-        if (!gf::mv(&jo, 1, s)) { err = "glm dflash: attn output"; return false; }
++        if (!dmv(&m.xw, &jo, 1, s)) { err = "glm dflash: attn output"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+@@ -2093,9 +2176,9 @@
+                         });
+             });
+         }
+-        gf::quantize_q8_1(m.x, m.xq, B * E, s);
++        qz(m.xmx, m.x, m.xq, B, E, s);
+         gf::MvJob jf = cols(job(Ly.ffn_conv, m.xq, m.x, m.cbuf), B, m.q8(E), cd);
+-        if (!gf::mv(&jf, 1, s)) { err = "glm dflash: ffn conv proj"; return false; }
++        if (!dmv(&m.xw, &jf, 1, s)) { err = "glm dflash: ffn conv proj"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+@@ -2117,10 +2200,10 @@
+                     });
+             });
+         }
+-        gf::quantize_q8_1(m.xc, m.xq, B * E, s);
++        qz(m.xmx, m.xc, m.xq, B, E, s);
+         gf::MvJob j2[2] = {cols(job(Ly.gate, m.xq, m.xc, m.gt), B, m.q8(E), m.n_ff),
+                            cols(job(Ly.up, m.xq, m.xc, m.up), B, m.q8(E), m.n_ff)};
+-        if (!gf::mv(j2, 2, s)) { err = "glm dflash: ffn gate / up"; return false; }
++        if (!dmv(&m.xw, j2, 2, s)) { err = "glm dflash: ffn gate / up"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+@@ -2142,9 +2225,9 @@
+                     });
+             });
+         }
+-        gf::quantize_q8_1(m.act, m.actq, B * m.n_ff, s);
++        qz(m.xmx, m.act, m.actq, B, m.n_ff, s);
+         gf::MvJob jd = cols(job(Ly.down, m.actq, m.act, m.o), B, m.q8(m.n_ff), E);
+-        if (!gf::mv(&jd, 1, s)) { err = "glm dflash: ffn down"; return false; }
++        if (!dmv(&m.xw, &jd, 1, s)) { err = "glm dflash: ffn down"; return false; }
+         {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};

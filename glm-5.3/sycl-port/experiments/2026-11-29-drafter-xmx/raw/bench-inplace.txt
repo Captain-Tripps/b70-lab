@@ -1,0 +1,35 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+shape=12288x4096 kernel=engine_mv copies=11 ev_us=0.0 wall_us=157.5 gbs_wall=339.5 rel_err=1.13e-07
+shape=12288x4096 kernel=xmx_ks4_u1 copies=11 ev_us=95.3 wall_us=96.2 gbs_wall=556.0 rel_err=1.60e-07
+shape=12288x4096 kernel=inplace_ks4 copies=11 ev_us=113.9 wall_us=114.2 gbs_wall=468.2 rel_err=9.97e-01
+shape=12288x4096 kernel=xmx_ks8_u1 copies=11 ev_us=93.9 wall_us=94.5 gbs_wall=566.0 rel_err=1.47e-07
+shape=12288x4096 kernel=inplace_ks8 copies=11 ev_us=111.0 wall_us=111.2 gbs_wall=481.0 rel_err=9.97e-01
+shape=12288x4096 kernel=xmx_ks16_u1 copies=11 ev_us=95.7 wall_us=96.3 gbs_wall=555.2 rel_err=1.60e-07
+shape=12288x4096 kernel=inplace_ks16 copies=11 ev_us=107.2 wall_us=107.3 gbs_wall=498.3 rel_err=9.97e-01
+shape=24576x4096 kernel=engine_mv copies=6 ev_us=0.0 wall_us=304.1 gbs_wall=351.7 rel_err=1.21e-07
+shape=24576x4096 kernel=xmx_ks4_u1 copies=6 ev_us=184.4 wall_us=185.1 gbs_wall=577.7 rel_err=1.70e-07
+shape=24576x4096 kernel=inplace_ks4 copies=6 ev_us=223.8 wall_us=224.3 gbs_wall=476.8 rel_err=1.06e+00
+shape=24576x4096 kernel=xmx_ks8_u1 copies=6 ev_us=184.9 wall_us=185.7 gbs_wall=576.0 rel_err=1.25e-07
+shape=24576x4096 kernel=inplace_ks8 copies=6 ev_us=204.6 wall_us=205.1 gbs_wall=521.4 rel_err=1.06e+00
+shape=4096x12288 kernel=engine_mv copies=11 ev_us=0.0 wall_us=177.4 gbs_wall=301.5 rel_err=1.49e-07
+shape=4096x12288 kernel=xmx_ks4_u1 copies=11 ev_us=97.9 wall_us=98.8 gbs_wall=541.2 rel_err=2.42e-07
+shape=4096x12288 kernel=inplace_ks4 copies=11 ev_us=99.3 wall_us=102.3 gbs_wall=523.0 rel_err=9.25e-01
+shape=4096x12288 kernel=xmx_ks8_u1 copies=11 ev_us=96.1 wall_us=97.2 gbs_wall=549.9 rel_err=1.77e-07
+shape=4096x12288 kernel=inplace_ks8 copies=11 ev_us=108.1 wall_us=109.4 gbs_wall=488.8 rel_err=9.25e-01
+shape=4096x12288 kernel=xmx_ks16_u1 copies=11 ev_us=94.5 wall_us=95.4 gbs_wall=560.5 rel_err=1.61e-07
+shape=4096x12288 kernel=inplace_ks16 copies=11 ev_us=119.9 wall_us=121.3 gbs_wall=440.7 rel_err=9.25e-01
+shape=4096x4096 kernel=engine_mv copies=31 ev_us=0.0 wall_us=56.4 gbs_wall=316.0 rel_err=1.17e-07
+shape=4096x4096 kernel=xmx_ks4_u1 copies=31 ev_us=32.0 wall_us=32.6 gbs_wall=546.3 rel_err=1.59e-07
+shape=4096x4096 kernel=inplace_ks4 copies=31 ev_us=41.2 wall_us=40.9 gbs_wall=436.3 rel_err=9.18e-01
+shape=4096x4096 kernel=xmx_ks8_u1 copies=31 ev_us=32.4 wall_us=33.1 gbs_wall=538.4 rel_err=1.33e-07
+shape=4096x4096 kernel=inplace_ks8 copies=31 ev_us=42.7 wall_us=43.4 gbs_wall=411.1 rel_err=9.18e-01
+shape=4096x4096 kernel=xmx_ks16_u1 copies=31 ev_us=33.8 wall_us=34.2 gbs_wall=521.6 rel_err=1.46e-07
+shape=4096x4096 kernel=inplace_ks16 copies=31 ev_us=44.5 wall_us=45.2 gbs_wall=394.2 rel_err=9.18e-01
+shape=1024x4096 kernel=engine_mv copies=64 ev_us=0.0 wall_us=27.1 gbs_wall=164.3 rel_err=1.08e-07
+shape=1024x4096 kernel=xmx_ks4_u1 copies=64 ev_us=16.7 wall_us=17.0 gbs_wall=261.6 rel_err=1.57e-07
+shape=1024x4096 kernel=inplace_ks4 copies=64 ev_us=12.7 wall_us=13.0 gbs_wall=343.4 rel_err=1.02e+00
+shape=1024x4096 kernel=xmx_ks8_u1 copies=64 ev_us=10.1 wall_us=10.6 gbs_wall=419.8 rel_err=1.18e-07
+shape=1024x4096 kernel=inplace_ks8 copies=64 ev_us=13.0 wall_us=13.3 gbs_wall=335.2 rel_err=1.02e+00
+shape=1024x4096 kernel=xmx_ks16_u1 copies=64 ev_us=10.0 wall_us=10.5 gbs_wall=424.3 rel_err=1.50e-07
+shape=1024x4096 kernel=inplace_ks16 copies=64 ev_us=13.0 wall_us=13.4 gbs_wall=332.4 rel_err=1.02e+00
+exit=0

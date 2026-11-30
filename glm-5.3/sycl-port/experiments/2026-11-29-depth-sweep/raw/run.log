@@ -1,0 +1,18 @@
+Unloaded GLM for the depth sweep
+Cards ready: [0.0, 0.28, 0.24, 0.24, 0.3] GiB
+depth-up ready
+depth-up depth-0k: prompt 2657.3 ms, decode 13076.8 ms
+depth-up depth-16k: prompt 9716.5 ms, decode 12230.4 ms
+depth-up depth-32k: prompt 16390.6 ms, decode 14812.3 ms
+depth-up depth-64k: prompt 32185.5 ms, decode 16218.8 ms
+depth-up depth-96k: prompt 46660.1 ms, decode 8134.7 ms
+depth-up depth-123k: prompt 29243.4 ms, decode 15107.9 ms
+Cards ready: [0.0, 0.28, 0.24, 0.24, 0.3] GiB
+depth-down ready
+depth-down depth-123k: prompt 59458.6 ms, decode 15150.6 ms
+depth-down depth-96k: prompt 16824.3 ms, decode 8147.5 ms
+depth-down depth-64k: prompt 32425.8 ms, decode 16214.8 ms
+depth-down depth-32k: prompt 16568.8 ms, decode 14833.1 ms
+depth-down depth-16k: prompt 9694.3 ms, decode 12219.2 ms
+depth-down depth-0k: prompt 2690.5 ms, decode 13086.3 ms
+Restored GLM through llama-swap

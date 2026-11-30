@@ -1,0 +1,48 @@
+arm D exe D:\maya-sycl\rt-glm-dflash-q6recenter-20261128\generate.exe md5 1BF4DBC5 args --glm-pack D:\maya-sycl\glm-m\pack --max-context 131072 --expert-cache auto --prefill 1536 --layer-split 13,24,35 --spec-min-p 0.8
+arm M exe D:\maya-sycl\rt-glm-al16-20261119\generate.exe md5 79F714D1 args --glm-pack D:\maya-sycl\glm-m\pack --max-context 131072 --expert-cache auto --prefill 1536 --layer-split 14,25,36
+arm N exe D:\maya-sycl\rt-glm-dflash-q6recenter-20261128\generate.exe md5 1BF4DBC5 args --glm-pack D:\maya-sycl\glm-m\pack --max-context 131072 --expert-cache auto --prefill 1536 --layer-split 14,25,36
+Unloaded GLM 01:23:53
+pass 1 D up 01:24:43
+1-D warm-up 0.8s
+1-D edit_04: 2818 in / 1833 out, 40.7s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4936.2, "prompt_per_token_ms": 1.752, "prompt_per_second": 570.9, "predicted_n": 1833, "predicted_ms": 35715.0, "predicted_per_token_ms": 19.484, "predicted_per_second": 51.3, "draft_n": 1837, "draft_n_accepted": 1168}
+1-D edit_13: 2860 in / 1146 out, 24.7s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2712.3, "prompt_per_token_ms": 0.948, "prompt_per_second": 1054.5, "predicted_n": 1146, "predicted_ms": 21897.4, "predicted_per_token_ms": 19.108, "predicted_per_second": 52.3, "draft_n": 1109, "draft_n_accepted": 740}
+1-D edit_16: 2857 in / 851 out, 20.4s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2704.0, "prompt_per_token_ms": 0.946, "prompt_per_second": 1056.6, "predicted_n": 851, "predicted_ms": 17608.4, "predicted_per_token_ms": 20.691, "predicted_per_second": 48.3, "draft_n": 876, "draft_n_accepted": 505}
+1-D edit_21: 2867 in / 2192 out, 45.4s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2718.6, "prompt_per_token_ms": 0.948, "prompt_per_second": 1054.6, "predicted_n": 2192, "predicted_ms": 42621.2, "predicted_per_token_ms": 19.444, "predicted_per_second": 51.4, "draft_n": 2208, "draft_n_accepted": 1391}
+pass 1 D done 01:27:02
+pass 2 M up 01:27:49
+2-M warm-up 1.2s
+2-M edit_04: 2818 in / 1331 out, 37.6s, content afe65364f2 reasoning 88e4be606c | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 5241.6, "prompt_per_token_ms": 1.86, "prompt_per_second": 537.6, "predicted_n": 1331, "predicted_ms": 32316.9, "predicted_per_token_ms": 24.28, "predicted_per_second": 41.2, "draft_n": 1329, "draft_n_accepted": 1132}
+2-M edit_13: 2860 in / 1127 out, 29.8s, content 9d888d1bcc reasoning 1cb0adae07 | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2787.1, "prompt_per_token_ms": 0.975, "prompt_per_second": 1026.2, "predicted_n": 1127, "predicted_ms": 26895.8, "predicted_per_token_ms": 23.865, "predicted_per_second": 41.9, "draft_n": 1125, "draft_n_accepted": 979}
+2-M edit_16: 2857 in / 921 out, 25.7s, content 898055136d reasoning 4f6e5154c3 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2783.3, "prompt_per_token_ms": 0.974, "prompt_per_second": 1026.5, "predicted_n": 921, "predicted_ms": 22876.5, "predicted_per_token_ms": 24.839, "predicted_per_second": 40.3, "draft_n": 919, "draft_n_accepted": 758}
+2-M edit_21: 2867 in / 3523 out, 88.9s, content 64f2b807e4 reasoning e82968e2de | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2792.2, "prompt_per_token_ms": 0.974, "prompt_per_second": 1026.8, "predicted_n": 3523, "predicted_ms": 86012.6, "predicted_per_token_ms": 24.415, "predicted_per_second": 41.0, "draft_n": 3521, "draft_n_accepted": 2982}
+pass 2 M done 01:31:00
+pass 3 N up 01:31:46
+3-N warm-up 2.9s
+3-N edit_04: 2818 in / 1331 out, 34.4s, content afe65364f2 reasoning 88e4be606c | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 5310.5, "prompt_per_token_ms": 1.884, "prompt_per_second": 530.6, "predicted_n": 1331, "predicted_ms": 29021.8, "predicted_per_token_ms": 21.805, "predicted_per_second": 45.9, "draft_n": 1329, "draft_n_accepted": 1132}
+3-N edit_13: 2860 in / 1127 out, 27.0s, content 9d888d1bcc reasoning 1cb0adae07 | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2764.7, "prompt_per_token_ms": 0.967, "prompt_per_second": 1034.5, "predicted_n": 1127, "predicted_ms": 24170.8, "predicted_per_token_ms": 21.447, "predicted_per_second": 46.6, "draft_n": 1125, "draft_n_accepted": 979}
+3-N edit_16: 2857 in / 921 out, 23.4s, content 898055136d reasoning 4f6e5154c3 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2755.2, "prompt_per_token_ms": 0.964, "prompt_per_second": 1036.9, "predicted_n": 921, "predicted_ms": 20524.3, "predicted_per_token_ms": 22.285, "predicted_per_second": 44.9, "draft_n": 919, "draft_n_accepted": 758}
+3-N edit_21: 2867 in / 3523 out, 80.0s, content 64f2b807e4 reasoning e82968e2de | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2768.3, "prompt_per_token_ms": 0.966, "prompt_per_second": 1035.7, "predicted_n": 3523, "predicted_ms": 77121.8, "predicted_per_token_ms": 21.891, "predicted_per_second": 45.7, "draft_n": 3521, "draft_n_accepted": 2982}
+pass 3 N done 01:34:41
+pass 4 N up 01:35:27
+4-N warm-up 0.7s
+4-N edit_04: 2818 in / 1331 out, 33.7s, content afe65364f2 reasoning 88e4be606c | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4645.5, "prompt_per_token_ms": 1.649, "prompt_per_second": 606.6, "predicted_n": 1331, "predicted_ms": 29058.6, "predicted_per_token_ms": 21.832, "predicted_per_second": 45.8, "draft_n": 1329, "draft_n_accepted": 1132}
+4-N edit_13: 2860 in / 1127 out, 27.1s, content 9d888d1bcc reasoning 1cb0adae07 | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2752.6, "prompt_per_token_ms": 0.962, "prompt_per_second": 1039.0, "predicted_n": 1127, "predicted_ms": 24237.3, "predicted_per_token_ms": 21.506, "predicted_per_second": 46.5, "draft_n": 1125, "draft_n_accepted": 979}
+4-N edit_16: 2857 in / 921 out, 23.4s, content 898055136d reasoning 4f6e5154c3 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2745.7, "prompt_per_token_ms": 0.961, "prompt_per_second": 1040.5, "predicted_n": 921, "predicted_ms": 20596.2, "predicted_per_token_ms": 22.363, "predicted_per_second": 44.7, "draft_n": 919, "draft_n_accepted": 758}
+4-N edit_21: 2867 in / 3523 out, 80.3s, content 64f2b807e4 reasoning e82968e2de | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2759.4, "prompt_per_token_ms": 0.962, "prompt_per_second": 1039.0, "predicted_n": 3523, "predicted_ms": 77456.6, "predicted_per_token_ms": 21.986, "predicted_per_second": 45.5, "draft_n": 3521, "draft_n_accepted": 2982}
+pass 4 N done 01:38:20
+pass 5 M up 01:39:05
+5-M warm-up 0.8s
+5-M edit_04: 2818 in / 1331 out, 37.1s, content afe65364f2 reasoning 88e4be606c | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4742.8, "prompt_per_token_ms": 1.683, "prompt_per_second": 594.2, "predicted_n": 1331, "predicted_ms": 32281.3, "predicted_per_token_ms": 24.253, "predicted_per_second": 41.2, "draft_n": 1329, "draft_n_accepted": 1132}
+5-M edit_13: 2860 in / 1127 out, 29.8s, content 9d888d1bcc reasoning 1cb0adae07 | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2756.8, "prompt_per_token_ms": 0.964, "prompt_per_second": 1037.4, "predicted_n": 1127, "predicted_ms": 26942.1, "predicted_per_token_ms": 23.906, "predicted_per_second": 41.8, "draft_n": 1125, "draft_n_accepted": 979}
+5-M edit_16: 2857 in / 921 out, 25.7s, content 898055136d reasoning 4f6e5154c3 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2744.6, "prompt_per_token_ms": 0.961, "prompt_per_second": 1041.0, "predicted_n": 921, "predicted_ms": 22876.7, "predicted_per_token_ms": 24.839, "predicted_per_second": 40.3, "draft_n": 919, "draft_n_accepted": 758}
+5-M edit_21: 2867 in / 3523 out, 88.9s, content 64f2b807e4 reasoning e82968e2de | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2760.2, "prompt_per_token_ms": 0.963, "prompt_per_second": 1038.7, "predicted_n": 3523, "predicted_ms": 86022.6, "predicted_per_token_ms": 24.417, "predicted_per_second": 41.0, "draft_n": 3521, "draft_n_accepted": 2982}
+pass 5 M done 01:42:15
+pass 6 D up 01:43:00
+6-D warm-up 1.0s
+6-D edit_04: 2818 in / 1833 out, 40.5s, content 7a8ea0d971 reasoning a57a82f988 | timings {"cache_n": 0, "prompt_n": 2818, "prompt_ms": 4861.9, "prompt_per_token_ms": 1.725, "prompt_per_second": 579.6, "predicted_n": 1833, "predicted_ms": 35610.1, "predicted_per_token_ms": 19.427, "predicted_per_second": 51.5, "draft_n": 1837, "draft_n_accepted": 1168}
+6-D edit_13: 2860 in / 1146 out, 24.7s, content 242046f9a6 reasoning 054e1e333b | timings {"cache_n": 0, "prompt_n": 2860, "prompt_ms": 2725.0, "prompt_per_token_ms": 0.953, "prompt_per_second": 1049.5, "predicted_n": 1146, "predicted_ms": 21906.5, "predicted_per_token_ms": 19.116, "predicted_per_second": 52.3, "draft_n": 1109, "draft_n_accepted": 740}
+6-D edit_16: 2857 in / 851 out, 20.4s, content ef2d9890cc reasoning 80dc4ef487 | timings {"cache_n": 0, "prompt_n": 2857, "prompt_ms": 2719.0, "prompt_per_token_ms": 0.952, "prompt_per_second": 1050.8, "predicted_n": 851, "predicted_ms": 17624.8, "predicted_per_token_ms": 20.711, "predicted_per_second": 48.3, "draft_n": 876, "draft_n_accepted": 505}
+6-D edit_21: 2867 in / 2192 out, 45.5s, content 8d0d468b12 reasoning 635b045b6b | timings {"cache_n": 0, "prompt_n": 2867, "prompt_ms": 2735.3, "prompt_per_token_ms": 0.954, "prompt_per_second": 1048.1, "predicted_n": 2192, "predicted_ms": 42653.1, "predicted_per_token_ms": 19.459, "predicted_per_second": 51.4, "draft_n": 2208, "draft_n_accepted": 1391}
+pass 6 D done 01:45:20
+Restore reply: Ready | running: glm-5.3-flash-maya-sycl/ready
+Restored 01:46:06

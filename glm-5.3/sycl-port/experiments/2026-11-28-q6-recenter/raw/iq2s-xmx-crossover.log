@@ -1,0 +1,12 @@
+Cards ready: [0.0, 0.04, 0.01, 0.01, 0.15] GiB
+fg_device_combos: Intel(R) Arc(TM) Pro B70 Graphics: XMX dequant-GEMM combinations available 0x6f, allowed 0xff
+fg_pick_combo: src1 f32, src1 prec 0 -> f16xf16 8x16x16 sg16
+pci=0000:87:00.0
+tokens=1 vec_before_us=131.9 vec_after_us=130.95 xmx_first_us=376.3 xmx_second_us=374.8 max_error_rel=0.000232927
+tokens=2 vec_before_us=247.35 vec_after_us=246.8 xmx_first_us=375.95 xmx_second_us=374.4 max_error_rel=0.000232927
+tokens=4 vec_before_us=478.65 vec_after_us=478.45 xmx_first_us=374.5 xmx_second_us=375.85 max_error_rel=0.000253196
+tokens=8 vec_before_us=938.55 vec_after_us=938.95 xmx_first_us=376.25 xmx_second_us=375.4 max_error_rel=0.000253196
+tokens=16 vec_before_us=1859.65 vec_after_us=1862.4 xmx_first_us=381.4 xmx_second_us=381.05 max_error_rel=0.000253196
+tokens=32 vec_before_us=3698.45 vec_after_us=3702.1 xmx_first_us=390.75 xmx_second_us=391.3 max_error_rel=0.000228095
+tokens=64 vec_before_us=7429.1 vec_after_us=7991.7 xmx_first_us=439.65 xmx_second_us=440.6 max_error_rel=0.000258852
+Restored GLM through llama-swap

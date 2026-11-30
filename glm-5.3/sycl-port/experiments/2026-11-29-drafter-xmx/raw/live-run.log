@@ -1,0 +1,16 @@
+rt exe md5 A714CCA9
+backup exists and matches the config
+match [D:\\maya-sycl\\rt-glm-dflash-q6recenter-20261128\\generate.exe] -> [D:\\maya-sycl\\rt-glm-dflash-xmx-20261129\\generate.exe]
+config exe D:\maya-sycl\rt-glm-dflash-xmx-20261129\generate.exe | XMX 1 | PROF 1
+config changed 02:54:37
+Unloaded 02:54:38
+live-xmx warm-up 46.5s
+live-xmx edit_04: 1833 out, 19.164 ms/tok, content 7a8ea0d971 reasoning a57a82f988 drafts 1167/1835
+live-xmx edit_10: 915 out, 18.514 ms/tok, content 08fd97ebe7 reasoning 31e2ffdf23 drafts 599/850
+live-xmx edit_13: 1146 out, 18.766 ms/tok, content 242046f9a6 reasoning 054e1e333b drafts 741/1107
+live-xmx edit_16: 851 out, 20.288 ms/tok, content ef2d9890cc reasoning 80dc4ef487 drafts 506/869
+live-xmx edit_21: 2192 out, 19.169 ms/tok, content 8d0d468b12 reasoning 635b045b6b drafts 1390/2206
+live-xmx edit_26: 2205 out, 18.697 ms/tok, content 628f80b6e7 reasoning 77f1ed9d65 drafts 1431/2127
+engine: D:\maya-sycl\rt-glm-dflash-xmx-20261129\generate.exe md5 A714CCA9
+engine log: glm dflash: 5 layers, hidden 4096, 32 heads (8 kv), block 8, window 2048, selector top-16 rank 256, reads trunk layers 6,15,25,34,43; 1248 MB on CUDA3; Q8_0 products on XMX (46 matrices)
+running: glm-5.3-flash-maya-sycl/ready  02:58:41

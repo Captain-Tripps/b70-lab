@@ -1,0 +1,2 @@
+{"isa": ".text._ZTS6Q6Dpct.asm", "simd_instructions": 129, "ops": {"mov": 49, "and": 5, "add": 21, "mad": 1, "send.ugm": 7, "or": 1, "mul": 2, "macl": 1, "mach": 1, "shl": 5, "shr": 1, "bfn.0xF8": 2, "xor": 12, "bfn.0x40": 6, "cmp": 6, "bfn.0xD8": 6, "dp4a": 2, "send.gtwy": 1}}
+{"isa": ".text._ZTS8Q6Packed.asm", "simd_instructions": 58, "ops": {"mov": 12, "and": 5, "add": 15, "mad": 1, "send.ugm": 7, "or": 1, "mul": 2, "macl": 1, "mach": 1, "shl": 5, "shr": 1, "bfn.0xF8": 2, "xor": 2, "dp4a": 2, "send.gtwy": 1}}
