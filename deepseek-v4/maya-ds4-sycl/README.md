@@ -23,6 +23,11 @@ shared context and waiting on a lock inside it (18.8 us a launch against ~6 us b
 launch, CLI plain -14% a round, drafted -6.5%, served +5-12%, tokens identical, prompts unchanged.
 [Decode launch cost, part 2](#decode-launch-cost-part-2-2026-11-25--26-a-context-per-card).
 
+**2026-12-05: prompt lookup beside sampled drafts, live.** Sampled drafts had switched the engine's prompt lookup off
+for every request above temperature 0. Choosing before DSpark draws keeps sampling exact and brings it back: full-file
+code edits at temperature 1.0 120 -> 146 tok/s, same text.
+[Prompt lookup beside sampled drafts](#prompt-lookup-beside-sampled-drafts-2026-12-05-full-file-edits-21).
+
 Setup: Windows 11, four Arc Pro B70s (32 GB each), EPYC 7402P (Zen 2, AVX2 only), driver 32.0.101.9175, oneAPI DPC++
 2026.0, JIT build, persistent kernel cache (`SYCL_CACHE_PERSISTENT=1`). Model: the Maya-XS IQ1_S pack of
 DeepSeek-V4.1-Flash-1017 (116.8 GB model + 161.3 GB Q6_K Engram tables read from SSD + 4.25 GB DSpark drafter).
@@ -507,6 +512,8 @@ in 17.9 s, against 17.7 s with no other conversation in between.
   The greedy-tuned floors hold. Per prompt: code ~73-74, math ~62-65, thinking ~59-61, prose ~47-48; the drafter is
   +55% over plain at temperature 1.0.
 - The engine's prompt lookup (on in front of DSpark): off vs on, the accepted drafts were identical on every prompt.
+  **2026-12-05:** identical because the lookup never ran - sampled drafts switch it off. Fixed by
+  [fx93](#prompt-lookup-beside-sampled-drafts-2026-12-05-full-file-edits-21).
 - Sampling cost: top-k 64 over 129,280 logits is 143 us a row against 20.8 for greedy, +0.12 ms a verify step;
   plain decode at 8k 33.2 vs 32.8 tok/s.
 - Long-context decode is fine: plain 33.2 / 31.5 / 29.4-30.1 / 30.7 tok/s at 8k / 31k / 63k / 120k. One 63k run gave
@@ -1002,6 +1009,61 @@ ahead and GPU-paced), rollback and seed ~1.5. What's left inside this engine is 
 ~3-5% CLI; served gains have come in at about half the CLI gain) and ~0.5-1% of fusions. A bigger step needs a
 submission layer below SYCL or a persistent kernel. Parked here.
 
+## Prompt lookup beside sampled drafts (2026-12-05): full-file edits +21%
+
+**Live since 2026-12-05 (fx93): at temperature 1.0, a full-file code edit decodes at 144-146 tok/s instead of 120,
+same text.** The engine's prompt lookup (it drafts the tokens that followed an earlier repeat of the context) had been
+switched off for every sampled request since sampled drafts went live on 2026-11-20.
+
+### Why it was off
+
+Each round, the engine weighed the lookup's proposal against DSpark's drafts, and only took the lookup when its first
+token matched DSpark's first draft. With `DS4_DSPARK_SAMPLE=1` that first draft is a random draw, so the choice would
+hang on a draw and the output would no longer follow the model's distribution. The code skips the lookup whenever
+drafts are drawn, which is any request with a temperature above 0 and no penalties. The server's default temperature
+is 1.0, so served requests got no lookup.
+
+The A/B on 2026-11-19 ran at temperature 0 (+2% on a code edit), and the 11-20 check at temperature 1.0 found
+"accepted drafts identical on every prompt". Both were true, and the second was identical because the lookup never ran.
+
+### The change
+
+The choice between the lookup and DSpark now happens before DSpark draws, and uses only the lookup's proposal, its
+match length and the draft policy's history: an average of DSpark's recent windows (1 + drafts verified, 1 for a round
+with none confident), counted after 8 drafted rounds. When the lookup wins, the round skips the drafter, as a round
+where DSpark rests already does. Verify takes the lookup's tokens as points and keeps a draft d with probability p(d),
+so every token is still the model's own draw. Nothing in the choice depends on this round's random numbers. Off
+switch: `DS4_LK_PREDRAW=0`. Temperature 0 keeps the old path. The change is ~40 lines in `ds4_main.cpp`.
+
+### Numbers
+
+Same build, the switch on and off, served at temperature 1.0, thinking off, warm, 3 reps each, using
+[the agentic bench](../../qwen4-35b-a3b/#the-agentic-bench):
+
+| | Off | On |
+|---|---:|---:|
+| Full-file edit, 2,600 tokens out | 120.5-120.8 tok/s | **145.8-146.5** (+21%), same text |
+| Rounds that verified lookup drafts, whole run (edits and edit-tool JSON) | 1 of 2,315 | 677 of 1,308 |
+| Tokens a round, lookup rounds | - | 13.8 (12.8 of 13.2 drafts kept) |
+| Tokens a round, DSpark rounds on the edit | 5.4-5.5 | 5.4-5.5 |
+
+The edit-tool JSON answers came out at different lengths with the switch off and on (sampling), so their tok/s
+don't compare. Per request, the round log shows the slower one (474 tokens) took only 12 lookup rounds; it was slow
+because DSpark kept 2.9 tokens a round on that text.
+
+For reference, the same server at temperature 0, where the old path already ran the lookup: full-file edit 123 tok/s
+with the lookup off, 135-140 on. After going live, through llama-swap at temperature 1.0: edit 144-146, short answer
+59-60, explain 66-67 (before: 57-60 and 69-71).
+
+The gain is far smaller than the same idea on [Qwen4-35B-A3B](../../qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05)
+(~3x), for two reasons: DSpark already copies well (5.5 tokens a round on the edit, against at most 2 for Qwen4's
+one-draft MTP), and
+every extra token in a DeepSeek verify window costs its own routed experts, while a verify window here is capped at
+16 tokens.
+
+Also live since 2026-11-29 (fx92): restoring a saved conversation selects each tensor-parallel member's own card
+before copying its state back. No speed change.
+
 ## What made the difference
 
 1. **Cross-card flags: wait on the host, then launch (M1, decode 0.03 -> 19.9 tok/s).** Maya hands data between cards
@@ -1130,7 +1192,7 @@ cross-card pipeline uses.
 | Markov head as Q8_0 (`DS4_MARKOV_Q8=1`) | the bench gain was the last card fitting all its experts; at the served args -3% to -44% |
 | D1 refit drafter, all / heads and norms only | -2.3% to +2.3% / -2 to -6% |
 | Native MXFP4 drafter experts | mixed tokens a round, +3.7 GB VRAM |
-| More prompt / n-gram lookup | the engine's lookup is already on and adds nothing; DSpark already copies (9-13 tokens a round on a code edit) |
+| More prompt / n-gram lookup | the engine's lookup is already on and adds nothing; DSpark already copies (9-13 tokens a round on a code edit). **Corrected 2026-12-05:** measured at temperature 0 only; at temperature > 0 the lookup was off, and turning it on there is +21% on edits ([fx93](#prompt-lookup-beside-sampled-drafts-2026-12-05-full-file-edits-21)) |
 | `DS4_DSPARK_MAX=3`, `--dspark-conf` 0.10 / 0.25, CUM 0.3 / 0.5 | neutral / identical / flat / -3 to -5% |
 | Expert row shapes (fx45), one-sub-group router top-k (fx46), `DS4_ROUTE_FUSE` | +0.5-1%, inside spread |
 
