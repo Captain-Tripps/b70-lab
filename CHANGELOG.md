@@ -3,6 +3,12 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-15
+- **New folder: [linux-port/](linux-port/).** Same 4x B70 box dual-boots Ubuntu since 2026-12-14. Level Zero peer access is on (~28 GB/s host-timed memcpy); Windows still has none. Side-by-side Windows vs Linux numbers for DeepSeek, GLM, and Qwen4. Flash-Next Strata and Inkling stay Windows-only here for now.
+- **DeepSeek `ds4` on Linux: peer FP16 all-reduce (`DS4_AR2=2`, `DS4_AR2_DECODE=1`).** CLI drafted 78-85 tok/s (host path 65.4; Windows host-USM ~39-52). Served warm 86-92 vs Windows ~43-45. F32 peer AR slower than FP16. [Details](linux-port/#deepseek-v41-flash-1017-ds4).
+- **GLM Maya SYCL on Linux: full Windows live env.** CLI animals ~78-79 tok/s (90.5% accept); prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env + short `--max-new`. Hop ASYNC `DEVICE_LOST`; HOSTTASK flat. [Details](linux-port/#glm-53-flash-maya-sycl).
+- **Qwen4 megakernel on Linux:** decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232). [Details](linux-port/#qwen4-35b-a3b-megakernel).
+
 ## 2026-12-05
 - **New model folder: [qwen4-35b-a3b/](qwen4-35b-a3b/).** Qwen4-35B-A3B on one B70, 2026-12-03 to 05: decode 37 -> ~112 tok/s, prompt read 2,232-2,645 tok/s at 13k-89k, full-file code edits 323-351 tok/s. All live behind llama-swap.
 - **Qwen4-35B-A3B: copy-drafting from context (`--spec-type ngram-mod`), live. Full-file edit 109 -> 325-351 tok/s, same text.** llama-server's n-gram drafter verifies long copied runs on the graph path; every other step stays on the megakernel with MTP. A replay of 7.1M generated tokens from coding-agent sessions found tool-call arguments are 63% of what an agent writes. Edit-tool JSON 109-112 -> 119-157, explain 80-83 -> 86-97. The defaults beat tighter settings. [Details](qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05).

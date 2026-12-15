@@ -20,10 +20,28 @@ predicted the garbage easily, and acceptance inflated tok/s (96.6 "tok/s" that m
 | Inkling 2 Mini (UD-Q4_K_XL) | **steveseguin's `inkling2` engine @ `f7cd9b47` with exact matrix-engine experts (`INK_XMX=1`), Windows port, C API DLL behind a Python server, speculative sampling with the DSpark Old_Support drafter (`spec-k 3`), 1x B70, 262k, `--chunk 2048`** | Served, six 26-40k requests, 3 rounds: **72.4 tok/s writing, 1,146 tok/s prompt read** (XMX v3 on the same requests: 71.3 / 1,116), 27.42 GiB. CLI greedy 29k, 3 rounds: read 1,249, write 69.8 plain / 88.0 drafted. Identical across repeats, step sizes and drafter. localmaxxing verified, drafter off, 3 runs: 79.4 tok/s | live | 2026-11-26 | [A/B](inkling-2-mini/#steves-exact-experts-vs-xmx-v3-2026-11-26-now-live) |
 | Qwen4-35B-A3B (UD-Q5_K_XL) | **llama.cpp fork (upstream `59b716523`), 1x B70, 131k, 1 slot: a megakernel that runs every single-token step as one persistent launch with the MTP head drafting inside it (`LLAMA_QWEN4_MK=1`, `QWEN4MK_MTP`), copy-drafting from context for multi-token runs (`--spec-type ngram-mod`), `-ub 2048`, tiled lightning indexer (`GGML_SYCL_LI_TILED=1`), SYCL `TOP_K_MASK` (`GGML_SYCL_TOPK_MASK=1`), block-sparse flash attention from 24k (`GGML_SYCL_FA_BSPARSE=8`, `GGML_SYCL_FA_BS_MINKV=24576`)** | **Decode ~112 tok/s short (llama.cpp SYCL: 37, with graph replay 76); 89-91 at 4-15k before MTP. Prompt read 2,645 / 2,546 / 2,232 tok/s at 13k / 34k / 89k. Agentic bench: full-file edit 323-351 tok/s (MTP alone 109), edit-tool JSON 115-177, explain 85-95.** Megakernel + MTP output checked bit-exact against single steps (0 of 1,216 launches differ) | 2026-12-05 | [qwen4-35b-a3b](qwen4-35b-a3b/) |
 
+## Linux on the same box (Ubuntu dual-boot)
+
+Windows rows above stay the daily-serve baseline. Same four B70s on Ubuntu: peer access is on (~28 GB/s
+host-timed memcpy). Side-by-side tables: [linux-port/](linux-port/).
+
+| Model | Linux setup | Numbers vs Windows | Date | Details |
+|---|---|---|---|---|
+| DeepSeek V4.1 Flash 1017 Maya-XS | Same TP2 layout as Windows, plus peer FP16 all-reduce (`DS4_AR2=2`, `DS4_AR2_DECODE=1`) | CLI drafted 78-85 tok/s (Windows ~39-52 host-USM); served warm 86-92 (Windows ~43-45). Without peer AR2: CLI 65.4 | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-1017-ds4) |
+| GLM-5.3-Flash Maya SYCL | Same live Windows env (layer split 13,24,35, DFlash2, `--prefill 1536`, hop / window flags) | CLI animals ~78-79 tok/s, 90.5% accept; prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
+| Qwen4-35B-A3B megakernel | Same megakernel + MTP; `SYCL_CACHE_PERSISTENT=0` in the Linux runner | Decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232) | 2026-12-15 | [linux-port](linux-port/#qwen4-35b-a3b-megakernel) |
+
+Flash-Next Strata and Inkling stay Windows-only in this lab for now (Linux Strata rebuild started, not served).
+
 ## All items
 
 | Item | Model | Gain / loss (numbers) | Status | Date | Details |
 |---|---|---|---|---|---|
+| Ubuntu dual-boot on the same 4x B70 box: peer access ~28 GB/s; Windows vs Linux numbers for DeepSeek / GLM / Qwen4 | lab | Peer AR2 unlocks DeepSeek; GLM / Qwen4 match or beat Windows yardsticks on the same recipes | measured | 2026-12-15 | [linux-port](linux-port/) |
+| Peer FP16 all-reduce for `ds4` TP2 (`DS4_AR2=2`, `DS4_AR2_DECODE=1`) on Linux | DeepSeek V4.1 Flash 1017 Maya-XS, 4 cards | CLI drafted host path 65.4 -> 78-85 tok/s; served warm ~86-92 vs Windows ~43-45. F32 peer AR slower than FP16 wire | measured | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-1017-ds4) |
+| GLM Maya SYCL on Linux with full Windows live env (DFlash2, window QCTX, hop flags) | GLM-5.3-Flash Maya-M, 4 cards | CLI animals ~78-79 tok/s (90.5% accept); 16k / 32k prompt read 1,593 / 1,882. Incomplete-env smoke (~33) discarded | measured | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
+| GLM hop A/B on Linux: `MAYA_HOP_ASYNC=1`, `MAYA_HOP_HOSTTASK=1` | GLM-5.3-Flash Maya-M, 4 cards | ASYNC → `DEVICE_LOST` (reject); HOSTTASK flat (~79). Prefill hop totals ~50-160 ms over 16k-32k | rejected / measured | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
+| Qwen4 megakernel on Linux | Qwen4-35B-A3B UD-Q5_K_XL, 1 card | Decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k vs Windows 2,645 / 2,546 / 2,232 | measured | 2026-12-15 | [linux-port](linux-port/#qwen4-35b-a3b-megakernel) |
 | Prompt lookup beside sampled drafts: choose lookup vs DSpark before DSpark draws, verify lookup tokens as points (fx93, `DS4_LK_PREDRAW=0` = off) | DeepSeek V4.1 Flash 1017 Maya-XS, 4 cards | Served, temperature 1.0, same build on / off, 3 reps: full-file edit 120.5 -> 146 tok/s (+21%), same text; 13.8 tokens a lookup round. Live through llama-swap: 144-146 | live | 2026-12-05 | [lookup beside sampled drafts](deepseek-v4/maya-ds4-sycl/#prompt-lookup-beside-sampled-drafts-2026-12-05-full-file-edits-21) |
 | Copy-drafting from context (`--spec-type ngram-mod`) on top of the megakernel + MTP | Qwen4-35B-A3B UD-Q5_K_XL, 1 card | Full-file edit 109 -> 325-351 tok/s, text byte-identical, 95% of drafts accepted; edit-tool JSON 109-112 -> 119-157; explain 80-83 -> 86-97 | live | 2026-12-05 | [copy-drafting](qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05) |
 | Tighter n-gram settings (match 12; `ngram-map-k` n 8 / m 32) | Qwen4-35B-A3B UD-Q5_K_XL, 1 card | Slower than the defaults (rejected drafts cost a batch; map-k JSON 91-100) | rejected | 2026-12-05 | [copy-drafting](qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05) |
