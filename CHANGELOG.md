@@ -4,9 +4,10 @@ Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topi
 changed and when.
 
 ## 2026-12-15
-- **New folder: [linux-port/](linux-port/).** Same 4x B70 box dual-boots Ubuntu since 2026-12-14. Level Zero peer access is on (~28 GB/s host-timed memcpy); Windows still has none. Side-by-side Windows vs Linux numbers for DeepSeek, GLM, and Qwen4. Flash-Next Strata and Inkling stay Windows-only here for now.
-- **DeepSeek `ds4` on Linux: peer FP16 all-reduce (`DS4_AR2=2`, `DS4_AR2_DECODE=1`).** CLI drafted 78-85 tok/s (host path 65.4; Windows host-USM ~39-52). Served warm 86-92 vs Windows ~43-45. F32 peer AR slower than FP16. [Details](linux-port/#deepseek-v41-flash-1017-ds4).
-- **GLM Maya SYCL on Linux: full Windows live env.** CLI animals ~78-79 tok/s (90.5% accept); prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env + short `--max-new`. Hop ASYNC `DEVICE_LOST`; HOSTTASK flat. [Details](linux-port/#glm-53-flash-maya-sycl).
+- **New folder: [linux-port/](linux-port/).** Same 4x B70 box dual-boots Ubuntu since 2026-12-14. Level Zero peer access is on (~28 GB/s host-timed memcpy); Windows still has none. Side-by-side Windows vs Linux for DeepSeek, GLM, Qwen4, and Flash-Next.
+- **DeepSeek `ds4` on Linux: live = host all-reduce (no `DS4_AR2`).** Animals CLI warm median ~103 tok/s, bit-identical across 5 passes (Windows CLI ~39-52 / served ~43-45). Peer FP16 AR2 and hybrid tagged+chunk peer were measured (78-85 / 94.6 short decode; peer chunk long prefill ~853 vs host ~796) and **not landed for decode**. [Details](linux-port/#deepseek-v41-flash-ds4).
+- **Flash-Next Strata on Linux, stock id live.** Native rebuild of the win-r7 GDN-pair tree; served prose warm ~110 tok/s (Windows ~106); `7*57` → 399. Vision off until `strata-vision` is built. [Details](linux-port/#qwen38-flash-next-strata).
+- **GLM Maya SYCL on Linux: full Windows live env.** CLI animals ~78-79 tok/s (90.5% accept); prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env. Hop ASYNC `DEVICE_LOST`; HOSTTASK flat. [Details](linux-port/#glm-53-flash-maya-sycl).
 - **Qwen4 megakernel on Linux:** decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232). [Details](linux-port/#qwen4-35b-a3b-megakernel).
 
 ## 2026-12-05

@@ -22,23 +22,26 @@ predicted the garbage easily, and acceptance inflated tok/s (96.6 "tok/s" that m
 
 ## Linux on the same box (Ubuntu dual-boot)
 
-Windows rows above stay the daily-serve baseline. Same four B70s on Ubuntu: peer access is on (~28 GB/s
-host-timed memcpy). Side-by-side tables: [linux-port/](linux-port/).
+Windows rows above stay the daily-serve baseline on the Windows boot. Same four B70s on Ubuntu: peer access is
+on (~28 GB/s host-timed memcpy). Side-by-side tables: [linux-port/](linux-port/).
 
 | Model | Linux setup | Numbers vs Windows | Date | Details |
 |---|---|---|---|---|
-| DeepSeek V4.1 Flash 1017 Maya-XS | Same TP2 layout as Windows, plus peer FP16 all-reduce (`DS4_AR2=2`, `DS4_AR2_DECODE=1`) | CLI drafted 78-85 tok/s (Windows ~39-52 host-USM); served warm 86-92 (Windows ~43-45). Without peer AR2: CLI 65.4 | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-1017-ds4) |
-| GLM-5.3-Flash Maya SYCL | Same live Windows env (layer split 13,24,35, DFlash2, `--prefill 1536`, hop / window flags) | CLI animals ~78-79 tok/s, 90.5% accept; prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
+| DeepSeek V4.1 Flash Maya-XS | TP2 + DSpark, **host all-reduce** (no `DS4_AR2`); teardown-safe binary | CLI animals warm median **~103** tok/s, 5/5 same token hash (Windows CLI ~39-52 / served ~43-45). Peer AR2 / hybrid peer measured then rejected for decode | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-ds4) |
+| GLM-5.3-Flash Maya SYCL | Same live Windows env (layer split 13,24,35, DFlash2, `--prefill 1536`, hop / window flags) | CLI animals ~78-79 tok/s, 90.5% accept; prompt read 1,593 / 1,882 at 16k / 32k | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
 | Qwen4-35B-A3B megakernel | Same megakernel + MTP; `SYCL_CACHE_PERSISTENT=0` in the Linux runner | Decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232) | 2026-12-15 | [linux-port](linux-port/#qwen4-35b-a3b-megakernel) |
+| Qwen3.8-Flash-Next Strata | win-r7 GDN-pair + ESIMD night stack, IQ3_S, 2 cards; vision off | Served prose warm ~110 tok/s (Windows ~106); `7*57` → 399 | 2026-12-15 | [linux-port](linux-port/#qwen38-flash-next-strata) |
 
-Flash-Next Strata and Inkling stay Windows-only in this lab for now (Linux Strata rebuild started, not served).
+Inkling and the listed llama.cpp SYCL entries stay Windows-only here. Flash-Next pair / ablit ids are not on Linux yet.
 
 ## All items
 
 | Item | Model | Gain / loss (numbers) | Status | Date | Details |
 |---|---|---|---|---|---|
-| Ubuntu dual-boot on the same 4x B70 box: peer access ~28 GB/s; Windows vs Linux numbers for DeepSeek / GLM / Qwen4 | lab | Peer AR2 unlocks DeepSeek; GLM / Qwen4 match or beat Windows yardsticks on the same recipes | measured | 2026-12-15 | [linux-port](linux-port/) |
-| Peer FP16 all-reduce for `ds4` TP2 (`DS4_AR2=2`, `DS4_AR2_DECODE=1`) on Linux | DeepSeek V4.1 Flash 1017 Maya-XS, 4 cards | CLI drafted host path 65.4 -> 78-85 tok/s; served warm ~86-92 vs Windows ~43-45. F32 peer AR slower than FP16 wire | measured | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-1017-ds4) |
+| Ubuntu dual-boot: Windows vs Linux hub for DeepSeek / GLM / Qwen4 / Flash-Next | lab | Host DeepSeek ~103 CLI; GLM / Qwen4 / Flash-Next match or beat Windows yardsticks | measured / live | 2026-12-15 | [linux-port](linux-port/) |
+| DeepSeek Linux live = host all-reduce (no `DS4_AR2`); peer AR2 / hybrid peer rejected for decode | DeepSeek V4.1 Flash Maya-XS, 4 cards | Host warm median ~103 tok/s bit-identical; hybrid peer 94.6; tagged peer ~82; peer chunk long prefill ~853 vs host ~796 | live (host) / rejected (peer decode) | 2026-12-15 | [linux-port](linux-port/#deepseek-v41-flash-ds4) |
+| Peer FP16 all-reduce (`DS4_AR2=2`, `DS4_AR2_DECODE=1`) then hybrid tagged+chunk peer | DeepSeek V4.1 Flash Maya-XS, 4 cards | Early peer CLI 78-85 / served 86-92 vs Windows ~43-45; later host A/B beat peer for short decode | superseded (host live) | 2026-12-15 | [linux-port](linux-port/#peer--shared-context-ab-measured-not-landed-for-decode) |
+| Flash-Next Strata native Linux (GDN-pair tree), stock id live; vision off | Qwen3.8-Flash-Next IQ3_S, 2 cards | Served prose warm ~110 vs Windows ~106; `7*57` → 399 | live | 2026-12-15 | [linux-port](linux-port/#qwen38-flash-next-strata) |
 | GLM Maya SYCL on Linux with full Windows live env (DFlash2, window QCTX, hop flags) | GLM-5.3-Flash Maya-M, 4 cards | CLI animals ~78-79 tok/s (90.5% accept); 16k / 32k prompt read 1,593 / 1,882. Incomplete-env smoke (~33) discarded | measured | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
 | GLM hop A/B on Linux: `MAYA_HOP_ASYNC=1`, `MAYA_HOP_HOSTTASK=1` | GLM-5.3-Flash Maya-M, 4 cards | ASYNC → `DEVICE_LOST` (reject); HOSTTASK flat (~79). Prefill hop totals ~50-160 ms over 16k-32k | rejected / measured | 2026-12-15 | [linux-port](linux-port/#glm-53-flash-maya-sycl) |
 | Qwen4 megakernel on Linux | Qwen4-35B-A3B UD-Q5_K_XL, 1 card | Decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k vs Windows 2,645 / 2,546 / 2,232 | measured | 2026-12-15 | [linux-port](linux-port/#qwen4-35b-a3b-megakernel) |
