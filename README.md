@@ -1,13 +1,14 @@
 # b70-lab
 
-Notes, patches, reproducers and benchmark numbers from running large local LLMs on **4x Intel Arc Pro B70**
-under Windows 11. I'm sharing them so other Arc users can reuse what was debugged here, and so the numbers
-(including the ideas that did not work) are in one place.
+Notes, patches, reproducers and benchmark numbers from running large local LLMs on **4x Intel Arc Pro B70**.
+Most of the notebook is Windows 11; from 2026-12-14 the same box also dual-boots Ubuntu. I'm sharing them so
+other Arc users can reuse what was debugged here, and so the numbers (including the ideas that did not work)
+are in one place.
 
 Highlights thread on X (2026-10-17): [Strata on 2x Arc Pro B70 under Windows](https://x.com/realjstaples/status/2111636473334157775).
 
 This is a personal lab notebook, not a product. Everything was measured on one machine; your results on other
-Arc cards, other drivers or Linux may differ.
+Arc cards, other drivers or other Linux setups may differ.
 
 ## The test machine
 
@@ -16,12 +17,16 @@ Arc cards, other drivers or Linux may differ.
 | GPUs | 4x Intel Arc Pro B70, 32 GB each (Xe2, BMG-G31) |
 | CPU / board | AMD EPYC 7402P (Zen 2, 24 cores, no AVX-512), ASRock Rack ROMED8-2T |
 | System RAM | 64 GB DDR4 RDIMM until 2026-10-13, 112 GB since (7 x 16 GB; one slot fails its BIOS memory test) |
-| OS | Windows 11 Pro (build 26200) |
+| OS | Windows 11 Pro (build 26200); Ubuntu dual-boot since 2026-12-14 (kernel 7.0, `xe` driver) |
 | Compiler / runtime | Intel oneAPI 2026.0 (DPC++ compiler, oneMKL), Level Zero UR "v2" adapter |
-| GPU driver | 32.0.101.8976 since 2026-10-11; 32.0.101.8805 before that |
+| GPU driver (Windows) | 32.0.101.8976 since 2026-10-11; 32.0.101.8805 before that |
 | Builds | llama.cpp: AOT for the `bmg_g21` target (runs on the B70), `GGML_NATIVE=OFF` with AVX/AVX2/FMA/F16C (see [hardware-and-windows-notes.md](hardware-and-windows-notes.md)). Strata: JIT build (its AOT target would be `bmg-g31`) |
 
 Before 2026-09-30 the box had 2 B70s and a Ryzen CPU. Numbers from that period are marked as such.
+
+**Windows vs Linux on this box:** [linux-port/](linux-port/). Level Zero on Windows has no peer access between
+the B70s; on Ubuntu every pair peers (~28 GB/s). DeepSeek on Linux stays on the **host** all-reduce path after a
+peer A/B (CLI warm ~103 tok/s). GLM, Qwen4, and Flash-Next stock match or beat the Windows yardsticks on Ubuntu.
 
 **Start with [STATUS.md](STATUS.md)**: one table of every idea tried, with its gain or loss and whether it is
 live, staged, rejected or an open bug. [CHANGELOG.md](CHANGELOG.md) has the dated history.
@@ -44,6 +49,7 @@ then reconcile current usable RAM with historical notes. Existing Qwen and DeepS
 | [glm-5.3/](glm-5.3/) | GLM-5.3-Flash (321B MoE): first in the llama.cpp fork (16.5 -> 24-25 tok/s), now [Project Maya's engine ported to SYCL](glm-5.3/sycl-port/): 45.5-45.8 tok/s decode, ~1,000 tok/s prompt read, 128k | live (SYCL port) |
 | [inkling-2-mini/](inkling-2-mini/) | Inkling 2 Mini (MoE) on one B70: steveseguin's `inkling2` engine with its exact XMX experts, ported to Windows, speculative sampling in the server: ~72 tok/s writing, ~1,146 tok/s prompt read served at 26-40k, 262k context | live (1 card) |
 | [qwen4-35b-a3b/](qwen4-35b-a3b/) | Qwen4-35B-A3B on one B70: a decode megakernel with MTP inside it (37 -> ~112 tok/s), prompt read 2,232-2,645 tok/s at 13k-89k (tiled indexer, SYCL `TOP_K_MASK`, block-sparse flash attention), copy-drafting for agentic coding (full-file edits 323-351 tok/s) | live (1 card) |
+| [linux-port/](linux-port/) | Same box, Ubuntu dual-boot: Windows vs Linux for DeepSeek (live host path ~103 CLI), GLM, Qwen4, Flash-Next stock; Inkling still Windows-only | live / measured (2026-12-14 / 15) |
 | [gpt-oss/](gpt-oss/) | gpt-oss-120b: MXFP4 reorder, 3-card layer split, cross-card pipeline | live; MXFP4 work merged upstream |
 | [strata-windows-port/](strata-windows-port/) | Native Windows port of the Strata engine; Level Zero has no peer access between B70s on Windows | live for Qwen3.8-Flash-Next on 2 cards (IQ3_S, 1 x 200k, int8 KV, JIT build): 130 tok/s mean decode on the 7-prompt bench, 104-108 on every fresh start, prompt read 2,194 tok/s at 32k (engine bench) and ~1,600 on real 32-65k requests. [Step-by-step recipe](strata-windows-port/#how-to-run-it) with the exact versions, patches, config and how it was measured. An AOT miscompile caused the early wrong answers; the [slow-start lottery](strata-windows-port/slow-starts/) was card 0's own expert rows going through host memory ([hotschmoe/Strata#1](https://github.com/hotschmoe/Strata/pull/1)) |
 | [reproducers/](reproducers/) | Standalone programs: Level Zero multi-thread submission deadlock, Windows peer-access probe | deadlock still present on driver 8976; reported to Intel ([forum](https://community.intel.com/t/144119), [intel/llvm#23530](https://github.com/intel/llvm/issues/23530)) |

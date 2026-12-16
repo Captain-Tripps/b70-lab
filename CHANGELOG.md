@@ -3,6 +3,13 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-15
+- **New folder: [linux-port/](linux-port/).** Same 4x B70 box dual-boots Ubuntu since 2026-12-14. Level Zero peer access is on (~28 GB/s host-timed memcpy); Windows still has none. Side-by-side Windows vs Linux for DeepSeek, GLM, Qwen4, and Flash-Next.
+- **DeepSeek `ds4` on Linux: live = host all-reduce (no `DS4_AR2`).** Animals CLI warm median ~103 tok/s, bit-identical across 5 passes (Windows CLI ~39-52 / served ~43-45). Peer FP16 AR2 and hybrid tagged+chunk peer were measured (78-85 / 94.6 short decode; peer chunk long prefill ~853 vs host ~796) and **not landed for decode**. [Details](linux-port/#deepseek-v41-flash-ds4).
+- **Flash-Next Strata on Linux, stock id live.** Native rebuild of the win-r7 GDN-pair tree; served prose warm ~110 tok/s (Windows ~106); `7*57` → 399. Vision off until `strata-vision` is built. [Details](linux-port/#qwen38-flash-next-strata).
+- **GLM Maya SYCL on Linux: full Windows live env.** CLI animals ~78-79 tok/s (90.5% accept); prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env. Hop ASYNC `DEVICE_LOST`; HOSTTASK flat. [Details](linux-port/#glm-53-flash-maya-sycl).
+- **Qwen4 megakernel on Linux:** decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232). [Details](linux-port/#qwen4-35b-a3b-megakernel).
+
 ## 2026-12-05
 - **New model folder: [qwen4-35b-a3b/](qwen4-35b-a3b/).** Qwen4-35B-A3B on one B70, 2026-12-03 to 05: decode 37 -> ~112 tok/s, prompt read 2,232-2,645 tok/s at 13k-89k, full-file code edits 323-351 tok/s. All live behind llama-swap.
 - **Qwen4-35B-A3B: copy-drafting from context (`--spec-type ngram-mod`), live. Full-file edit 109 -> 325-351 tok/s, same text.** llama-server's n-gram drafter verifies long copied runs on the graph path; every other step stays on the megakernel with MTP. A replay of 7.1M generated tokens from coding-agent sessions found tool-call arguments are 63% of what an agent writes. Edit-tool JSON 109-112 -> 119-157, explain 80-83 -> 86-97. The defaults beat tighter settings. [Details](qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05).
