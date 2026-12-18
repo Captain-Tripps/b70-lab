@@ -3,6 +3,9 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-17
+- **Linux `xe` telemetry trap: periodic `sudo xpu-smi` causes `CCS0` engine resets and full GT resets, fixed.** On Ubuntu (`7.0.0-44-generic`, GuC `70.83.0`, `xpu-smi 2.2.0`), 5-second `sudo xpu-smi` polling for Grafana `/metrics` opens `xe_oa_stream_init` `RCS0` exec queues (`guc_id=17`, `flags=0x1`), forcing GuC to preempt active `CCS0` compute within 640 ms (`Engine reset: engine_class=ccs`, identical `IPEHR: 0x61050001` across 19 saved devcoredumps; raising only `ccs/preempt_timeout_us` to 10 s still hit the 5 s `RCS0` TDR -> GT reset at 25 min). Replacing the wrapper with [linux-port/xpu-smi-xe-safe.py](linux-port/xpu-smi-xe-safe.py) (`hwmon` + `gtidle` + read-only `DRM_IOCTL_XE_DEVICE_QUERY`, 0 `xe_exec_queue_create` events in 8 s ftrace) ran 40 min clean (26 iters, 0 dmesg resets at stock 640 ms timeout; failed in 3-8 min before) and cut idle power from ~54 W/card (~216 W) to 13-16 W/card (~59 W). [Details](linux-port/#linux-telemetry-trap-root-xpu-smi-causes-ccs0-engine-resets-2026-12-17).
+
 ## 2026-12-15
 - **New folder: [linux-port/](linux-port/).** Same 4x B70 box dual-boots Ubuntu since 2026-12-14. Level Zero peer access is on (~28 GB/s host-timed memcpy); Windows still has none. Side-by-side Windows vs Linux for DeepSeek, GLM, Qwen4, and Flash-Next.
 - **DeepSeek `ds4` on Linux: live = host all-reduce (no `DS4_AR2`).** Animals CLI warm median ~103 tok/s, bit-identical across 5 passes (Windows CLI ~39-52 / served ~43-45). Peer FP16 AR2 and hybrid tagged+chunk peer were measured (78-85 / 94.6 short decode; peer chunk long prefill ~853 vs host ~796) and **not landed for decode**. [Details](linux-port/#deepseek-v41-flash-ds4).
