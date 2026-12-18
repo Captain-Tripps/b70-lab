@@ -16,6 +16,7 @@ Things that were built or configured, measured, and dropped. Machine: 4x B70 (EP
 | Level Zero v1 adapter (`SYCL_UR_USE_LEVEL_ZERO_V2=0`) | DeepSeek V4 decode 19.2 -> 16.0. `UR_L0_USE_IMMEDIATE_COMMANDLISTS` 0/1/2: no effect. |
 | Host flags `--prio 2/3`, `-t 4`, `--cpu-strict` + `-C` mask | no effect on DeepSeek V4. |
 | Expert-only parallelism for DeepSeek V4 Flash 0731 (Strata-style, experts split over 4 cards) | A0 profile, fork r52, 7k context: expert matmuls 14% of decode op time (plain, 102 ms step) / 22% (DSpark verify, 156 ms); dense matmuls ~28-29%; small ops ~50%. Ceiling with zero exchange cost 1.12x / 1.19x (2 cards: 1.08x / 1.12x), below the 1.4x go line. Still open: dense + expert tensor parallel (ceiling ~1.6x, all-reduce cost unmeasured). See [../deepseek-v4/PLAN-expert-parallel.md](../deepseek-v4/PLAN-expert-parallel.md). |
+| `xe-serve` `--ep 4` direct P2P small all-reduce (`XE_EP_SMALL_P2P=1`), Host-USM BF16-transport MoE AR (`XE_EP_MOE_AR_BF16=1`), and posted flags (`XE_EP_POSTED_FLAGS=1`) on Linux 4x B70 | Against bit-exact FP32 Host-USM with `atomic_exchange` flags (`27.9 ms/step`, `102.9 tok/s` `q-code`, `65.4 tok/s` `q-heat` on `2.50 bpw` `--dspark 5`): P2P FP32 `52.2 ms` (`59.2 tok/s`), P2P BF16 `43.7 ms` (`68.5 tok/s`), Host BF16 `30.0 ms` (`95.9` / `50.8 tok/s`, also lowered DSpark acceptance), posted flags `+2.65 ms/step`. See [../deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/#what-did-not-help-measured-and-left-off). |
 
 ## Kernels
 
