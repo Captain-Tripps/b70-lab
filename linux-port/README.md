@@ -102,6 +102,68 @@ Pair / ablit swap entries are not on Linux yet. Long-prompt A/B vs Windows 2,407
 
 Community L0 reference: [SergiioB/xe-serve](https://github.com/SergiioB/xe-serve) (Apache-2.0).
 
+## Linux telemetry trap: root `xpu-smi` causes `CCS0` engine resets (2026-12-17)
+
+**Periodic `sudo xpu-smi` polling kills active SYCL compute jobs on Battlemage under Linux `xe`.** Replacing the
+5-second `llama-swap` metrics wrapper with a pure `hwmon` / `gtidle` / `DRM_IOCTL_XE_DEVICE_QUERY` script
+([xpu-smi-xe-safe.py](xpu-smi-xe-safe.py)) stopped the resets at stock kernel defaults and cut idle board power
+across the 4 cards from ~216 W to ~59 W.
+
+### Run conditions
+
+Ubuntu 24.04.5 LTS, kernel `7.0.0-44-generic` (`xe` driver), GuC firmware `xe/bmg_guc_70.bin` `70.83.0`,
+`libze-intel-gpu1` / `intel-opencl-icd` `26.40.40196.15-1~24.04~ppa1`, `xpu-smi` `2.2.0-1~24.04~ppa1`. Repro
+workload: single-card `llama-bench` (`-ngl 99 -ncmoe 20 -sm layer -fa 1 -p 8192,32768 -n 0 -b 4096 -ub 2048 -r 1`,
+Qwen3.6-35B-A3B Q4_K) looped on one B70 (`0000:87:00.0`, `ONEAPI_DEVICE_SELECTOR=level_zero:2`) while `llama-swap`
+polled GPU telemetry every 5 s for Grafana `/metrics`.
+
+### What actually happened
+
+Running `xpu-smi --query-gpu=...` as root initializes Intel's OA and EU-stall metric streams (`xe_oa_stream_init`),
+which opens a kernel `RCS0` exec queue (`guc_id=17`, `flags=0x1`, `in no process [-1]`) on every card every 5 s
+alongside Level Zero exec queues. On Battlemage, `RCS0` and `CCS0` are serialized, so every poll forces GuC to
+preempt the running `CCS0` compute job within `preempt_timeout_us` (default `640000` us).
+
+In an `ftrace` capture on `0000:87:00.0`, 36 of 37 polls preempted `llama-bench` in 0.09-3.04 ms. On poll 37
+(1.24 s into a normal 2-3.6 s job), `llama-bench` did not yield in 640 ms (`IPEHR: 0x61050001`,
+`RING_INSTDONE: 0xffdefffe`, `ROW_INSTDONE[0..31]: 0x00000000` - identical across all 19 saved devcoredumps across
+all 4 cards, kernels `7.0.0-44` and `7.3.9`, and NEO `26.35` and `26.40`). At 640.18 ms GuC fired
+`Engine reset: engine_class=ccs`, killed `llama-bench`, and the `RCS0` job finished 1 ms later.
+
+Raising `engines/ccs/preempt_timeout_us` to 10 s without stopping root `xpu-smi` only moved the failure.
+`engines/rcs/job_timeout_ms` stays at its 5 s default, so once the `RCS0` poll waits more than 5 s behind compute,
+`RCS0` TDR fires (`Check job timeout: ... guc_id=17, not started`) and triggers a full GT reset.
+
+### Before vs after (card `0000:87:00.0`, stock `7.0.0-44-generic`)
+
+| Telemetry poller (5 s interval) | `preempt_timeout_us` | Result | Iterations | `dmesg` resets |
+|---|---:|---|---:|---:|
+| `sudo xpu-smi` (baseline run) | 640 ms | Failed at 8 min (`rc=134`) | 6 | 1 |
+| `sudo xpu-smi` (ftrace run) | 640 ms | Failed at 3 min (`rc=134`) | 3 | 1 |
+| `sudo xpu-smi` (CCS timeout raised, RCS default 5 s) | 10,000 ms | Failed at 25 min (`rc=134`, GT reset) | 16 | 2 |
+| [xpu-smi-xe-safe.py](xpu-smi-xe-safe.py) (sysfs / hwmon / ioctl) | 640 ms | **Clean for 40 min** (`rc=0`) | 26 | 0 |
+
+During the 40-minute clean run, `pp8192` held ~1,040 tok/s and `pp32768` held ~990 tok/s across all 26 iterations.
+An 8-second `ftrace` check of `xe:xe_exec_queue_create` during live `llama-swap` polling recorded `0` events. Under
+load on `0000:87:00.0`, Grafana `/metrics` reported `99.84%` util, `175.41 W`, `45 C` GPU / `44 C` VRAM, and
+`14.48 GB` VRAM used. Idle board power dropped from ~54 W/card (~216 W across 4 cards) to 13-16 W/card (~59 W
+total) because the cards stay in `gt-c6` instead of waking every 5 s.
+
+This also explains why the Windows boot of the same box ran the same workload 60 min clean (no Linux root `xpu-smi`
+OA poll). Same mechanism independently reported on Arc Pro B70 in `Niko1221/Strata#6445`; upstream `intel-xe`
+posted `[PATCH v4 0/7] drm/xe: Generic compute preempt timeout with robust TDR handling` on 2026-12-14.
+
+### Drop-in replacement
+
+[xpu-smi-xe-safe.py](xpu-smi-xe-safe.py) reads the same CSV columns (`index`, `name`, `uuid`, `temperature.gpu`,
+`temperature.memory`, `power.draw`, `utilization.gpu`, `memory.used`, `memory.total`, `fan.speed`) with zero
+Level Zero init and zero exec queues:
+
+- `hwmon` labels: `pkg` -> GPU temp, `vram` -> memory temp, `card` (`energy1_input` delta/dt) -> board power
+- `/sys/class/drm/cardN/device/tile0/gt0/gtidle/idle_residency_ms` delta/dt -> GPU utilization
+- Read-only `DRM_IOCTL_XE_DEVICE_QUERY` (`DRM_XE_DEVICE_QUERY_MEM_REGIONS`, `mem_class == 1`) on
+  `/dev/dri/renderD*` -> VRAM used and total
+
 ## Hardware note
 
 Same box as [README.md](../README.md). Ubuntu dual-boot added 2026-12-14. Peer access was checked with a small
