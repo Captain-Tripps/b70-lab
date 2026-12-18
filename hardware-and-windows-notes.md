@@ -22,6 +22,26 @@ load and my RAM watchdog killed the server. Observed for llama.cpp's Flash-Next,
 - Gotcha that survived three days of debugging: on the bench box, 19 of 20 llama-swap model entries set
   `GGML_SYCL_IDLE_HEARTBEAT_SEC=30`; exactly one did not - the production GLM entry - and that was the model that
   kept dying. Grep your config before blaming the next build.
+- Independent Windows report, 2026-12-17 ([#77](https://github.com/Captain-Tripps/b70-lab/issues/77)): another B70
+  box (Windows 11, 64 GB RAM, AMD RX 7900 XTX drives the display). Not re-measured on this machine. Allocation-only
+  test on driver 32.0.101.9150, no model files: 32 x 256 MiB device buffers, `queue.memset`, then idle. In several
+  runs the process working set stayed ~0.06 GiB through 60 s, then rose to ~8.12 GiB by 80 s while private commit
+  stayed ~8.25 GiB. One earlier ordinary-SYCL run stayed flat for 100 s. `zeContextMakeMemoryResident` and a DXGI
+  video-memory reservation did not stop the growth. Level Zero virtual-memory mapping cut initial private commit
+  from ~8.25 GiB to ~0.235 GiB and still let host RAM grow. After a reboot on **32.0.101.9261**, a guarded full-model
+  idle (Hy4, READY, no request): physical RAM 32.740 -> 47.998 GiB and the Intel GPU worker working set
+  0.234 -> 15.519 GiB in ~49 s after READY, private commit unchanged at 28.897 GiB; last dedicated-GPU sample
+  13.588 GiB against a 15.152 GiB working set. A RAM cutoff stopped the run at ~48.08 GiB. The same-process
+  heartbeat was not tested there. The allocation-only variants were not all repeated on 9261. Timing on that
+  full-model run is relative to READY, not to the last GPU submission.
+- Intel tracker for this idle timer: [intel/compute-runtime#1085](https://github.com/intel/compute-runtime/issues/1085)
+  (open, GSD-14653; headless B70, driver 9175, demotion starting at 60 s of GPU idleness). Related community
+  reports: [IGCIT#1593](https://github.com/IGCIT/Intel-GPU-Community-Issue-Tracker-IGCIT/issues/1593) and
+  [llama.cpp#25646](https://github.com/ggml-org/llama.cpp/issues/25646). Distinct from the Linux large-allocation
+  ceiling in [intel/compute-runtime#998](https://github.com/intel/compute-runtime/issues/998). Newer-driver
+  evidence from #77 belongs on #1085. This lab previously measured that GPU activity from another process did not
+  stop the demotion; #1085 reports that a separate process submitting a no-op kernel every 30 s kept an 8 GiB
+  allocation resident on that headless box. Those two claims have not been re-checked against each other here.
 
 ## BMG-G31 single-allocation ceiling and host RAM
 
