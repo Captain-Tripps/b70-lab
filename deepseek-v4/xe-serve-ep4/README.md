@@ -1,5 +1,58 @@
 # DeepSeek-V4.1-Flash-1214 EXL3 on 4x B70 (`xe-serve`, `--ep 4`)
 
+> **Correction (2026-12-18, same day):** The tables below were measured with greedy decoding (`temperature=0`)
+> and overstate what `--ep 4` gives at normal sampling. "Bit-exact" below refers only to the fused vs unfused
+> FP32 all-reduce. A sampled re-measure and the correctness checks follow. The original tables are kept for the
+> record.
+
+### Sampled re-measure (2026-12-18)
+
+Run conditions: 4x Arc Pro B70, Ubuntu 24.04.5, kernel `7.0.0-44-generic`, cards idle (`llama-swap` unloaded,
+`{"running":[]}`). `2.50 bpw` EXL3 checkpoint, served HTTP, `--dspark 5 --moe-host-gb 64 --max-seq 26000
+--yoco-prefill-keep auto --yoco-prefill-mode exact`. Sampling `T=1.0, P=0.95, K=20`, one warm-up request, then 3
+requests of 256 tokens with different seeds. Stock is `xe-serve` `v0.16.1` (`af54ae1`) with `--pp 4`. The
+candidate is the cleaned `--ep 4` port onto `v0.16.1` (rejected A/B kernels removed, `XE_EP_PIN` on,
+`XE_EP_SPIN_MS=25`). Build H itself was not re-run.
+
+| Workload | Stock `--pp 4` (tok/s) | `--ep 4` (tok/s) | Change |
+|---|---:|---:|---:|
+| Code decode, short prompt (median, n=3) | 54.4 (40.2 - 57.1) | 65.0 (56.2 - 71.4) | +19% |
+| Prose decode, short prompt (median, n=3) | 37.7 (36.1 - 40.3) | 44.1 (42.6 - 45.2) | +17% |
+| 22.5k prompt read, cold (n=1) | 1,535 | 1,651 | +8% |
+| 22.5k decode (n=2) | 35.7 (34.8 - 36.5) | 47.2 (46.7 - 47.7) | +32% |
+
+The code ranges overlap at n=3, so +19% is an estimate, not a bound. The prose and 22.5k decode ranges do not
+overlap. `--ep 4` with all three TP4 switches off (`XE_EP_SHARD_ATTN=0 XE_EP_SHARD_SHARED=0
+XE_EP_SHARD_ENGRAM=0`) ran 49.1 code / 38.4 prose, about the same as stock, so the TP4 sharding is where the
+gain comes from.
+
+### Correctness (2026-12-18)
+
+- **`--ep 4` with TP4 off is bit-exact against stock.** First-token logits (129,280 FP32 values) are identical
+  to stock `--pp 4` and stock `--ep 2`.
+- **Default `--ep 4` is not bit-exact against stock, as expected for TP.** First-token logits differ, and greedy
+  text drifts from stock after about 100 characters. For scale: stock `--pp 4` with only `XE_EXL3_NO_SK=1` (a
+  pure change in summation order) moves the same logits just as far (cosine 0.908). Short greedy prompts on
+  this model sit on MoE routing near-ties, so a text diff by itself is not evidence of a bug.
+- **Quality is unchanged on what we checked.** Stock, default `--ep 4` and TP4-off `--ep 4` all pass the
+  `tests/quality_gate_suite.py --serve-url` battery (JSON classification, needle in a haystack at 10% / 50% /
+  90%, tool calling, multi-turn tag leak) and 8 of 8 short known-answer prompts. Full-vocabulary KL could not
+  be run: `--eval-seq-logits` does not support DeepSeek-V4.1 in `v0.16.1`.
+- **Speculative parity holds.** Greedy `--dspark 5` and `--dspark 10` match greedy serial token for token on
+  `--ep 4` (160 tokens, one prompt), the same as stock.
+
+### Upstream and live status
+
+- The cleaned port went upstream as two PRs: [SergiioB/xe-serve#205](https://github.com/SergiioB/xe-serve/pull/205)
+  (decode micro-kernels, scratch growth, host-USM router metadata) and
+  [SergiioB/xe-serve#206](https://github.com/SergiioB/xe-serve/pull/206) (`--ep 4`). Rebased onto current `main`
+  (`c777642`), the same changes run 10 - 15% slower on prose with identical tokens; the cause is not found yet and
+  is written up in #206.
+- Not switched on live. On the same sampled probe (same prompts, `T=1.0, P=0.95, K=20`, 256 tokens), the live
+  DeepSeek-V4.1-Flash-1214 entry on the Maya ds4 engine (Maya-XS GGUF: routed experts `IQ1_S` / `IQ2_XXS`, dense
+  `Q8_0` / `Q6_K`) runs code 83.4 - 90.6 / prose 55.5 - 59.2 tok/s. The two use different quants, so this is not
+  an engine-only comparison.
+
 **Result (2026-12-18, staged):** On four Intel Arc Pro B70 cards under Ubuntu Linux, extending
 [SergiioB/xe-serve](https://github.com/SergiioB/xe-serve) (`v0.16.0`, commit `18ebd6b`, Apache-2.0) to 4-way
 expert parallelism (`--ep 4`) with a bit-exact fused FP32 Host-USM all-reduce, lock-free spin-before-sleep worker
