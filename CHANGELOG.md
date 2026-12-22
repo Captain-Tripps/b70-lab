@@ -3,6 +3,16 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-22
+- **DeepSeek V4.1 Flash now runs on all four cards at once on Linux (`--tp 4`), live.** Ten prompts at 400k context, temperature 0: 74.7 -> 85.6 tok/s on the stock model, 72.5 -> 83.0 on the abliterated one. A better memory layout then took the stock model to 92-94. The blocker was the card-to-card sum, not launch cost: 71 us through host memory, 18 us as two rounds of direct pair swaps. Setup and measurements: [linux-port](linux-port/#four-cards-on-every-layer-2026-12-22).
+- **Recording a DeepSeek decode pass and replaying it: exact, +0.6%, stopped.** 86.2 -> 86.7 tok/s with 77% of layer runs replayed. The CPU already queues ahead of the cards, so free launches barely change a pass.
+
+## 2026-12-21
+- **Flash-Next on Linux: GDN layers split across both cards while generating (`STRATA_GDN_TP=1`), live on stock and abliterated.** Stock 5-6% faster decode, abliterated 8-9%, all 13 test replies identical to the old engine. [linux-port](linux-port/#gdn-layers-split-across-both-cards-2026-12-21).
+- **Flash-Next expert split set to even on Linux.** About 5% less time a step, about 3% slower prompt reading (2,545 -> 2,474 tok/s at ~21k). Coupled drafting (`STRATA_SPEC_COUPLED=1`) tested in the same sweep and rejected, 4-5% slower.
+- **DeepSeek V4.1 Flash moved from the 1017 to the 1214 weights on Linux (2026-12-15).** Same speed.
+- **Flash-Next second pair and abliterated entries now run on Linux (2026-12-20).** The Linux page had them as Windows-only.
+
 ## 2026-12-18
 - **Corrected the `xe-serve` `--ep 4` writeup ([deepseek-v4/xe-serve-ep4/](deepseek-v4/xe-serve-ep4/)).** The headline numbers were greedy (`temp=0`); under model-card sampling (`T=1.0, P=0.95, K=20`) the gain over stock `v0.16.1` `--pp 4` is +17% to +32% (code 54.4 -> 65.0, prose 37.7 -> 44.1, 22.5k decode 35.7 -> 47.2 tok/s), not the +82% the greedy code figure implied. Narrowed "bit-exact" to the fused vs unfused all-reduce, added the TP4 correctness checks with an order-only noise floor, and linked the upstream PRs ([SergiioB/xe-serve#205](https://github.com/SergiioB/xe-serve/pull/205), [#206](https://github.com/SergiioB/xe-serve/pull/206)).
 - **Independent Windows idle-VRAM demotion report logged ([#77](https://github.com/Captain-Tripps/b70-lab/issues/77)).** Another B70 box (display on an AMD RX 7900 XTX) reproduced the idle move of device memory into host RAM. Allocation-only 8 GiB on driver 32.0.101.9150: working set ~0.06 -> ~8.12 GiB after ~65-70 s, private commit flat. Full-model idle after reboot on 32.0.101.9261: RAM 32.740 -> 47.998 GiB and worker working set 0.234 -> 15.519 GiB, private commit unchanged. Heartbeat not tested there; not re-measured on this machine. Intel tracker: [compute-runtime#1085](https://github.com/intel/compute-runtime/issues/1085). [Hardware notes](hardware-and-windows-notes.md#driver-moves-an-idle-processs-vram-to-system-ram).

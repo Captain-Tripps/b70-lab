@@ -1,13 +1,14 @@
-# Linux port on the same 4x B70 box (2026-12-14 / 15)
+# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-22)
 
 The test machine dual-boots **Windows 11** and **Ubuntu** (kernel 7.0, `xe` driver). Same four Arc Pro B70s,
 same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the engines that run on both.
 
 **Why Linux matters here:** Level Zero on Windows has **no peer access** between the B70s. On Linux, every pair
 reports peer access; host-timed card-to-card memcpy is about **28 GB/s** on Gen4 x16. That opened a real peer
-all-reduce path for DeepSeek's tensor-parallel work. After an A/B, **live DeepSeek on Linux stays on the host
-all-reduce path** (no `DS4_AR2`) - peer decode was correct but slower. GLM, Qwen4, and Flash-Next keep their
-Windows recipes and match or beat the Windows yardsticks on Ubuntu.
+all-reduce path for DeepSeek's tensor-parallel work. The first try, on two pairs of cards, was slower than host
+memory and was dropped. **Since 2026-12-22 live DeepSeek runs on all four cards at once with direct card-to-card
+swaps** ([below](#four-cards-on-every-layer-2026-12-22)). GLM, Qwen4, and Flash-Next match or beat the Windows
+yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both cards.
 
 ## How to read the tables
 
@@ -22,16 +23,58 @@ Windows recipes and match or beat the Windows yardsticks on Ubuntu.
 | Model | Windows (live) | Linux (2026-12-15 / 18) | What changed |
 |---|---|---|---|
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
-| DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark | served warm ~43-45; CLI drafted ~39-52 (host-USM) | **Live: host path**, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
+| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live since 2026-12-22:** served, ten prompts at 400k, temp 0: **92-94** tok/s stock, **88** abliterated (two pairs on the same prompts: 74.7 / 72.5) | Every card works on every layer; card-to-card sum 71 -> 18 us |
+| DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
 | GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served ~45-47 / official drafted 41-47 | CLI animals **~78-79** tok/s (90.5% accept); prompt read **1,593 / 1,882** at 16k / 32k | Same live env as Windows. Early ~33 tok/s smoke was incomplete env. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
-| Qwen3.8-Flash-Next Strata IQ3_S, 2 cards | ~106 every start (104-108); 111-133 via llama-swap; prompt 2,407 @32k | **Live:** served prose warm **~110** tok/s; `7*57` → 399; high-accept short chat ~149-153. Vision off (no `strata-vision` binary yet) | Native SYCL rebuild of the win-r7 GDN-pair tree. |
+| Qwen3.8-Flash-Next Strata IQ3_S, 2 cards | ~106 every start (104-108); 111-133 via llama-swap; prompt 2,407 @32k | **Live:** served prose warm **~110** tok/s before the 2026-12-21 changes, which cut a further ~5% and then 5-6% off a step (8-9% abliterated); `7*57` → 399; high-accept short chat ~149-153. Vision off (no `strata-vision` binary yet) | Native SYCL rebuild of the win-r7 GDN-pair tree. |
 
 ## DeepSeek V4.1 Flash (`ds4`)
 
 Windows TP2 uses host-USM exchanges. Linux can peer; the live config does **not** enable peer AR for decode.
 
-### Live on Linux (host path)
+### Four cards on every layer (2026-12-22)
+
+**Live on the stock and abliterated 1214 models.** 4x B70, Ubuntu, Maya-XS (IQ1_S), DSpark drafter, 400k context,
+served, temperature 0, ten prompts, CPU governor on `performance` for both sides.
+
+| Setup | Stock tok/s | Abliterated tok/s |
+|---|---:|---:|
+| Two pairs of cards taking turns (`--tp 2`) | 74.7 | 72.5 |
+| Four cards on every layer (`--tp 4`) | 85.6 | 83.0 |
+| + memory layout below (later runs) | 92-94 | 88 |
+
+Stock numbers are the mean of two passes, abliterated the last pass. All ten stock prompts were faster.
+
+**What was in the way.** With two pairs, a device trace never showed three or four cards computing at the same time.
+`--tp 4` already existed in the engine but gave no speedup at first, and its text changed on every run. Both came from
+the step that adds up the four cards' partial results:
+
+| Card-to-card sum, 80 KB, four cards | us |
+|---|---:|
+| Through host memory | 71 |
+| Reduce-scatter | 47 |
+| Direct, each card to all three partners at once | 197 |
+| **Direct, two rounds of pair swaps (0-1 / 2-3, then 0-2 / 1-3)** | **18** |
+
+- `DS4_AR_RD=1` turns on the pair rounds. `DS4_AR_RS=0` turns off the reduce-scatter kernel that made the text change.
+- Each card keeps its own SYCL context and opens its partners' memory over Level Zero IPC. One shared context roughly
+  doubled the launch time in an earlier try.
+- Checked against the CPU sum: 0 of 81,920 values differ after 2,400 swaps.
+
+**Memory layout.** The fullest card limits how many experts fit on every card. Moving the drafter blocks to cards 1-3
+(`DS4_DRAFT_DEV=1,2,3`) and trimming the reserve put every main-model expert on the cards at 400k (528 were on the CPU
+before). Repeats at temperature 0 also stopped drifting on 9 of 10 prompts. The cost is headroom: about 260 MiB free on
+the tightest card. A 407k-token prompt, images and a second chat beside it all passed.
+
+**Tried and dropped: recording the pass.** One decode pass recorded and replayed is exact but only 0.6% faster, because
+the CPU already queues work ahead of the cards. Splitting experts whole instead of in even slices was only simulated:
+it would load the busiest card 1.55 to 2.23 times as much.
+
+**Not answered yet:** prompt reading speed (a 50k document takes about 55 s to the first word) and why cards spend most
+of a pass outside the big weight reads.
+
+### Two pairs of cards (2026-12-15, superseded)
 
 | Metric | Windows | Linux host (live) |
 |---|---:|---:|
@@ -91,13 +134,39 @@ Live Windows recipe on Linux: GDN-pair + ESIMD night stack (`STRATA_B70_GDN_PAIR
 | Served `7*57` | — | **399**; high-accept short chat ~149-153 |
 | Vision | on (Windows `strata-vision`) | **off** until `strata-vision` is built |
 
-Pair / ablit swap entries are not on Linux yet. Long-prompt A/B vs Windows 2,407 @32k is still open.
+The second pair and the abliterated model have run on Linux since 2026-12-20. Long-prompt A/B vs Windows 2,407 @32k is still open.
+
+### GDN layers split across both cards (2026-12-21)
+
+**Live on the stock and abliterated entries.** 2x B70, IQ3_S, fixed seeds, same cards and same number of cached experts
+on both sides. All 13 replies matched the old engine (code, prose, greedy, two ~21k-token prompts, a three-turn chat).
+
+| Test | Stock, before | Stock, split | Abliterated, before | Abliterated, split |
+|---|---:|---:|---:|---:|
+| Code, ms a step | 21.51 | 20.25 | 22.59 | 20.76 |
+| Prose | 21.38 | 20.08 | 22.57 | 20.64 |
+| Greedy | 21.47 | 20.17 | 22.45 | 20.61 |
+| After a ~21k prompt | 22.80 | 21.57 | 24.36 | 22.48 |
+| Three-turn chat | 23.04 | 21.88 | 24.06 | 22.27 |
+
+A device trace of the decode started this: before the even expert split below, card 0 computed for about 16 ms of a 23 ms
+step and card 1 for about 7. `STRATA_GDN_TP=1` gives each card half of the 36 GDN layers while generating. The state comes back to
+card 0 before a prompt, a checkpoint or a restore. An exchange costs about 6.5 us.
+
+- Costs: 649 MiB on card 0 and 805 MiB on card 1. Prompt reading was 1-3% slower in single runs.
+- One request at a time only. Prompts over ~22k tokens were not tested with the split.
+
+Two more results from the same evening:
+
+- **Even expert split** (`STRATA_NIGHT_EP_SHARE0` unset, was `0.15`): code 23.0 -> 21.6 ms a step, prose 22.5 -> 21.5.
+  Prompt reading 2,545 -> 2,474 tok/s. Live.
+- **Coupled drafting** (`STRATA_SPEC_COUPLED=1`): fewer accepted tokens a step (code 2.46 -> 2.37) and 4-5% slower.
+  Rejected.
 
 ## Still Windows-only (this lab)
 
 | Model | Notes |
 |---|---|
-| Flash-Next pair / ablit ids | Stock Flash-Next is on Linux; the second pair and ablit ports are not. |
 | Inkling 2 Mini (`inkling2` engine) | Windows port live; Linux not started. |
 | Listed llama.cpp SYCL entries (27B, Gemma4, …) | Still on the Windows boot. |
 
