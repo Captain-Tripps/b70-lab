@@ -23,7 +23,7 @@ yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both 
 | Model | Windows (live) | Linux (2026-12-15 / 18) | What changed |
 |---|---|---|---|
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
-| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live since 2026-12-22:** served, ten prompts at 400k, temp 0: **92-94** tok/s stock, **88** abliterated (two pairs on the same prompts: 74.7 / 72.5) | Every card works on every layer; card-to-card sum 71 -> 18 us |
+| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live since 2026-12-22:** served, ten prompts at 400k, temp 0, second pass: **110.4** tok/s stock, **111.3** abliterated (two pairs on the same prompts: 74.7 / 72.5) | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22) |
 | DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
 | GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served ~45-47 / official drafted 41-47 | CLI animals **~78-79** tok/s (90.5% accept); prompt read **1,593 / 1,882** at 16k / 32k | Same live env as Windows. Early ~33 tok/s smoke was incomplete env. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
@@ -71,8 +71,74 @@ the tightest card. A 407k-token prompt, images and a second chat beside it all p
 the CPU already queues work ahead of the cards. Splitting experts whole instead of in even slices was only simulated:
 it would load the busiest card 1.55 to 2.23 times as much.
 
-**Not answered yet:** prompt reading speed (a 50k document takes about 55 s to the first word) and why cards spend most
+**Not answered yet:** prompt reading speed (a 50k document takes about 52 s to the first word) and why cards spend most
 of a pass outside the big weight reads.
+
+### Merged jobs, 16-bit routers and the Engram split (2026-12-22)
+
+**Live on both 1214 models.** Same prompts and conditions as above, 400k context, temperature 0, second pass.
+
+| | Before | After |
+|---|---:|---:|
+| Stock, ten-prompt average, tok/s | 91.9 | 103.5 |
+| Abliterated, ten-prompt average, tok/s | 90.1 | 101.5 |
+| Two chats at once, stock, together | 95.3 | 104.0 |
+| Two chats at once, abliterated, together | 99.6 | 111.1 |
+| 50k document, time to first word, stock | 52.6 s | 53.6 s |
+
+- **Merged jobs (`DS4_ONE=3`).** A layer ran as 41 small kernel launches. The first nine (attention inputs) are now one
+  kernel, and so is the group that prepares the experts' input. The nine went from 92-93 to 55-57 us with cold caches,
+  same bytes.
+- **16-bit routers (`DS4_GATE16=1`).** The router weights are BF16 values stored as F32. Loading them as BF16 is exact
+  (163 of 163 routers) and frees about 157 MB a card.
+- **Engram split (`DS4_EG_TP=1`).** The Engram projection sat whole on all four cards and every card computed the same
+  rows. Each card now holds and computes a quarter, exact on decode and prompt reading.
+- With that memory back, every expert fits in VRAM at 400k, the drafter's included (`DS4_DRAFT_VRAM=128`).
+
+**Two traps.** oneMKL's FP16 GEMM rounds differently when the product has another shape, so a quarter of a matrix is not
+bit-identical to the same rows of the whole: give it the full shape and fill only your rows. And a Level Zero IPC handle
+opens at the base of the allocation, not at the pointer you passed. A sub-allocated buffer needs its offset added
+(`zeMemGetAddressRange`), or the peer card polls the wrong address and hangs.
+
+### Faster drafting (2026-12-22)
+
+**Live on both 1214 models.** The DSpark drafter guesses up to five tokens, then the main model checks them in one pass.
+
+Live build against new build, 400k context, temperature 0, second pass, one run each:
+
+| | Stock before | Stock after | Abliterated before | Abliterated after |
+|---|---:|---:|---:|---:|
+| Ten-prompt average, tok/s | 103.6 | 110.4 | 101.7 | 111.3 |
+| Story | 73.7 | 82.9 | 76.5 | 84.9 |
+| Chat | 80.3 | 88.8 | 84.8 | 95.0 |
+| Two chats at once, together | 104.1 | 112.7 | 110.9 | 117.8 |
+
+Two more alternating pairs on the abliterated model gave 99.3 -> 110.6 and 102.2 -> 109.7. Code, story and chat replies
+(800 tokens, temperature 0) are identical to the old build.
+
+Each step at temperature 1.0, abliterated, ten prompts, two passes, fixed seed:
+
+| Step | tok/s | ms a pass |
+|---|---:|---:|
+| Stop cutoff 0.25 instead of 0.40 | 88.7 | 24.9 |
+| + stop guessing as soon as the cutoff is crossed (`DS4_LAZY4=1`) | 91.3 | 24.0 |
+| + the drafter's three layers split over four cards (`DS4_DRAFT_TP=1`) | 95.9 | 22.7 |
+| + draw each token with the whole card (`DS4_DRAW_WIDE=1`) | **98.2** | 22.2 |
+
+- **Cutoff.** The drafter's confidence is well calibrated: when it says 0.65, 0.66 are kept. Over 20 runs a setting,
+  0.25 beat 0.40 by 5.0% (standard error 2.1). 0.15 to 0.30 cannot be told apart.
+- **Early stop.** All five guesses used to be made every round, then cut. All five are right only about 6% of the time.
+- **Drafter split.** The three layers ran one after another, each on its own card. Making five guesses fell from 5.65 to
+  4.1 ms.
+- **Wide draw.** Each draw ran as one work-group, so one Xe core of 32 did the work. The whole card now cuts the
+  vocabulary to a short list first. 9,000 draws compared with the old kernel, 0 different. Five guesses now take 3.3 ms.
+
+**Checked before going live, both models:** 24 and 8 mixed soak rounds, images, a 407k-token chat with a second chat
+beside it, restart with saved chats, and chats saved by the old build reopened in the new one (abliterated only).
+
+**Tried and dropped:** sharpening the drafter's sampling temperature. 0.55, 0.7 and 0.85 measured the same, 1.0 was slower.
+
+**Next:** split the drafter's word-bias step over the cards and merge its small launches. Prompt reading has not moved.
 
 ### Two pairs of cards (2026-12-15, superseded)
 
