@@ -4,6 +4,8 @@ Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topi
 changed and when.
 
 ## 2026-12-22
+- **DeepSeek V4.1 Flash on Linux: faster drafting, live on stock and abliterated.** Ten prompts at 400k, temperature 0: 103.6 -> 110.4 tok/s stock, 101.7 -> 111.3 abliterated. Stories 74-77 -> 83-85, chat 80-85 -> 89-95. Looser stop cutoff, early stop, the drafter split over four cards, and token draws that use the whole card. [linux-port](linux-port/#faster-drafting-2026-12-22).
+- **DeepSeek V4.1 Flash on Linux: merged kernel launches, BF16 routers, Engram split, live.** 91.9 -> 103.5 tok/s stock, 90.1 -> 101.5 abliterated, same conditions. Every expert, the drafter's included, now fits in VRAM at 400k. Prompt reading did not get faster. [linux-port](linux-port/#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22).
 - **DeepSeek V4.1 Flash now runs on all four cards at once on Linux (`--tp 4`), live.** Ten prompts at 400k context, temperature 0: 74.7 -> 85.6 tok/s on the stock model, 72.5 -> 83.0 on the abliterated one. A better memory layout then took the stock model to 92-94. The blocker was the card-to-card sum, not launch cost: 71 us through host memory, 18 us as two rounds of direct pair swaps. Setup and measurements: [linux-port](linux-port/#four-cards-on-every-layer-2026-12-22).
 - **Recording a DeepSeek decode pass and replaying it: exact, +0.6%, stopped.** 86.2 -> 86.7 tok/s with 77% of layer runs replayed. The CPU already queues ahead of the cards, so free launches barely change a pass.
 
