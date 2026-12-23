@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Captain-Tripps - https://github.com/Captain-Tripps/b70-lab
+// Written for a SYCL port of Project Maya's ds4 engine (MIT, Copyright (c) 2026 Peasant Smith and the Project Maya
+// contributors; Copyright (c) 2026 Niko1221 and the Strata contributors). See LICENSE and LICENSES/ in the repo.
+// If you reuse this, keep this notice and please link the repo.
+//
+// ds4_busy_api.inc - ds4_busy.inc for the model file (outside the unnamed namespace)
+bool busy_fits(int tg, int td, int D, int FF) {
+    return tg == kIQ1_ST && td == kIQ1_S && D == 5120 && (FF == 512 || FF == 768);
+}
+bool busy_gate_up(const std::vector<BusyEnt>& e, const uint16_t* x, int rows, int D, int FF, size_t t0, size_t t1, float limit, uint16_t* h,
+                  dpct::queue_ptr s) {
+    const BusyEnt* d = xb::put_ents(e, s);
+    if (d == nullptr) return false;
+    xb::gate_up(d, (int) e.size(), x, rows, D, FF, t0, t1, limit, h, s);
+    return true;
+}
+bool busy_down(const std::vector<BusyEnt>& e, const uint16_t* h, int rows, int FF, size_t t2, float* y, dpct::queue_ptr s) {
+    const BusyEnt* d = xb::put_ents(e, s);
+    if (d == nullptr) return false;
+    if (FF == 768) xb::down2<3, 1, 8>(d, (int) e.size(), h, rows, t2, y, s);
+    else xb::down2<2, 1, 8>(d, (int) e.size(), h, rows, t2, y, s);
+    return true;
+}
+void busy_init(dpct::queue_ptr s) { (void) xb::put_ents({}, s); (void) xb::code_table(*s); }

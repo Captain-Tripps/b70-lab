@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use the kernels, patches or measurements in this repo, please cite it and link back."
+title: "b70-lab: local LLM inference on 4x Intel Arc Pro B70"
+type: software
+authors:
+  - name: Captain-Tripps
+repository-code: "https://github.com/Captain-Tripps/b70-lab"
+url: "https://github.com/Captain-Tripps/b70-lab"
+license: MIT
+date-released: "2026-12-23"
+keywords:
+  - Intel Arc Pro B70
+  - SYCL
+  - ESIMD
+  - LLM inference
+  - DeepSeek V4.1 Flash
