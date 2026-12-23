@@ -8,7 +8,7 @@ $rt = 'D:\maya-sycl\rt-glm-dflash-xmx-20261129'
 $cfgPath = 'D:\maya-sycl\configs\glm-maya-sycl-128k.json'
 $bak = "$cfgPath.bak-pre-dflash-xmx-20261129"
 $py = 'D:\AI\Training\zeus-lora\.venv\Scripts\python.exe'
-$proxy = 'http://100.89.126.50:8080'
+$proxy = 'http://localhost:8080'
 $model = 'glm-5.3-flash-maya-sycl'
 $h = @{ Authorization = 'Bearer llama-swap' }
 $md5 = { param($p) (Get-FileHash $p -Algorithm MD5).Hash.Substring(0, 8) }

@@ -35,7 +35,7 @@ $manifest = Get-Content "$prep\manifest.json" -Raw | ConvertFrom-Json
 # Select production_config_sha256 for baseline, candidate_config_sha256 for the candidate.
 $expected = $manifest.production_config_sha256
 & 'D:\AI\Training\zeus-lora\.venv\Scripts\python.exe' "$prep\canary-client.py" `
-  --proxy 'http://100.89.126.50:8080' `
+  --proxy 'http://localhost:8080' `
   --config 'D:\maya-sycl\configs\glm-maya-sycl-128k.json' `
   --expected-config-sha256 $expected `
   --fixture 'D:\maya-sycl\long_body.txt' `

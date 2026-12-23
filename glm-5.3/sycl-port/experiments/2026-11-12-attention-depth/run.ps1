@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = 'D:\maya-sycl'; $dir = Join-Path $root 'experiments\codex-glm-attention-depth-20261112'
-$exe = Join-Path $root 'rt-glm-branch-20261112\generate.exe'; $proxy = 'http://100.89.126.50:8080'
+$exe = Join-Path $root 'rt-glm-branch-20261112\generate.exe'; $proxy = 'http://localhost:8080'
 $expected = 'f89820fe92e49ffa6e563b538d5dc5aebe9b246e95d29d523f3e76f0ed0acea8'
 $inputFile = Join-Path $dir "input-$Depth.txt"
 $hashes = @{2048='359bb29c58f1505af40dae1511f7290eaf40a09c053f6a03771d4765f0de73c3';32768='16d3c24eaaa0ec5e5c79239a7a198cd65f20f0c04bc414837e41594ac3387008';100000='c0300cba764e8905f4c5f5982fa29f2ff97e3922a44a9d16cbc603b4c48b6c26'}
