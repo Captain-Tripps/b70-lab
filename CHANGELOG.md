@@ -4,6 +4,7 @@ Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topi
 changed and when.
 
 ## 2026-12-23
+- **DeepSeek V4.1 Flash on Linux: prompt reading takes 20% less time again, live on stock and abliterated.** 407k tokens to the first word: 140-142 -> 112-113 s. 50k: 19.4-19.7 -> 15.6-15.7 s. ~32.5k reads at 3,014-3,021 tok/s. New sparse-attention kernel ([`ds4_sap.inc`](deepseek-v4/maya-ds4-sycl/kernels-linux-tp4/ds4_sap.inc)), Engram exchanged by quarters, IQ2_XXS busy experts in one job. [linux-port](linux-port/#prompt-reading-20-less-time-again-2026-12-23-evening).
 - **The DeepSeek kernels are in the repo.** Nine ESIMD files behind the live Linux numbers, each with its switch, and its measured result where there is one: [kernels-linux-tp4](deepseek-v4/maya-ds4-sycl/kernels-linux-tp4/). The ported engine they plug into is not included yet. Added [CITATION.cff](CITATION.cff) and a "Using this work" section in the README.
 - **DeepSeek V4.1 Flash on Linux: long chats write faster, live on stock and abliterated.** ~44k chat 81 -> 99 tok/s, ~179k chat 80 -> 94 (six replies, one run each). Ten short prompts 109.5 -> 116.2 stock, 111.1 -> 117.2 abliterated. The index search and the sparse attention now run on the matrix units. [linux-port](linux-port/#long-chats-write-faster-2026-12-23).
 - **DeepSeek V4.1 Flash on Linux: prompt reading 2.5 to 4 times faster, live.** 407k tokens to the first word: 590 -> 140-142 s. 50k: 51-53 -> 19.4-19.7 s. 64k reads at 2,622 tok/s. [linux-port](linux-port/#prompt-reading-25-to-4-times-faster-2026-12-23).
