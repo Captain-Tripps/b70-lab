@@ -29,9 +29,10 @@ inline const uint32_t* sign_table(const sycl::queue& q) {   // entry j: 8 bytes,
     return ds4_dev_table(host, q);
 }
 // a work-group: TH threads of RT tiles of 16 rows
-template <bool ONE, int NB, int NE, int TH = 16, int RT = 2>
+template <bool ONE, int NB, int NE, bool TL = false, int TH = 16, int RT = 2>   // (own42: TL a quarter block after the NB)
 void launch(const Args a, int groups, dpct::queue_ptr s) {
-    constexpr int D = 5120, FF = NB * 256, BU = ONE ? 25 : 33, RU = NB * BU;   // (u16 words of a block, of a row)
+    constexpr int D = 5120, FF = NB * 256 + (TL ? 64 : 0), NQ = FF / 32, BU = ONE ? 25 : 33, RU = NB * BU + (TL ? 7 : 0);
+    static_assert(ONE || !TL);   // (u16 words of a block, of a row)
     constexpr int NG = D / 16 / (TH * RT), SLM = ONE ? 8192 : 3072, SH = 2048 / TH;
     static_assert(NG * TH * RT * 16 == D);
     const uint32_t* tern = ONE ? xg::tern_table(*s) : nullptr;
@@ -60,12 +61,20 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
         for (int mm = m0; mm < m1; mm += NE) {
             const int ne = m1 - mm < NE ? m1 - mm : NE;
             int en[NE];
-            es::simd<int8_t, FF * NE> x; es::simd<float, NB * 8 * NE> dx; es::simd<int, NB * 8 * NE> sx;
+            es::simd<int8_t, FF * NE> x; es::simd<float, NQ * NE> dx; es::simd<int, NQ * NE> sx;
 #pragma unroll
             for (int i = 0; i < NE; ++i) {
                 en[i] = i < ne ? (a.grp_ptr != nullptr ? a.grp_ent[mm + i] : mm + i) : (a.grp_ptr != nullptr ? a.grp_ent[mm] : mm);
-                x.template select<FF, 1>(i * FF) = es::block_load<int8_t, FF>(a.hq + (size_t) en[i] * FF, es::properties{es::alignment<4>});
-                dx.template select<NB * 8, 1>(i * NB * 8) = es::block_load<float, NB * 8>(a.hd + (size_t) en[i] * (NB * 8));
+                x.template select<NB * 256, 1>(i * FF) = es::block_load<int8_t, NB * 256>(a.hq + (size_t) en[i] * FF, es::properties{es::alignment<4>});
+                dx.template select<NB * 8, 1>(i * NQ) = es::block_load<float, NB * 8>(a.hd + (size_t) en[i] * NQ);
+                if constexpr (TL) {
+                    es::simd<int8_t, 64> xt = es::block_load<int8_t, 64>(a.hq + (size_t) en[i] * FF + NB * 256, es::properties{es::alignment<4>});
+                    x.template select<64, 1>(i * FF + NB * 256) = xt;
+                    dx.template select<2, 1>(i * NQ + NB * 8) = es::block_load<float, 2>(a.hd + (size_t) en[i] * NQ + NB * 8, es::properties{es::alignment<4>});
+                    es::simd<int, 64> xi = xt;
+                    sx.template select<1, 1>(i * NQ + NB * 8) = es::reduce<int>(es::simd<int, 32>(xi.template select<32, 1>(0)), std::plus<>());
+                    sx.template select<1, 1>(i * NQ + NB * 8 + 1) = es::reduce<int>(es::simd<int, 32>(xi.template select<32, 1>(32)), std::plus<>());
+                }
                 if constexpr (ONE)
 #pragma unroll
                     for (int b = 0; b < NB; ++b) {
@@ -74,7 +83,7 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
                         es::simd<short, 64> s2 = s1.template select<64, 2>(0) + s1.template select<64, 2>(1);
                         es::simd<short, 32> s3 = s2.template select<32, 2>(0) + s2.template select<32, 2>(1);
                         es::simd<short, 16> s4 = s3.template select<16, 2>(0) + s3.template select<16, 2>(1);
-                        sx.template select<8, 1>((i * NB + b) * 8) = es::simd<int, 8>(s4.template select<8, 2>(0)) + es::simd<int, 8>(s4.template select<8, 2>(1));
+                        sx.template select<8, 1>(i * NQ + b * 8) = es::simd<int, 8>(s4.template select<8, 2>(0)) + es::simd<int, 8>(s4.template select<8, 2>(1));
                     }
             }
             for (int r = 0; r < RT; ++r) {
@@ -83,12 +92,14 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
                 auto w = raw.template bit_cast_view<uint16_t>();
                 es::simd<float, 16 * NE> acc = 0.f;
 #pragma unroll
-                for (int b = 0; b < NB; ++b) {
+                for (int b = 0; b < NB + (TL ? 1 : 0); ++b) {
+                    const int H1 = b < NB ? 17 : 5;
                     es::simd<uint16_t, 16> d16 = w.template select<16, RU>(b * BU);
                     es::simd<sycl::half, 16> dhf = d16.template bit_cast_view<sycl::half>();
                     es::simd<float, 16> d8 = es::simd<float, 16>(dhf) * 0.125f;
 #pragma unroll
                     for (int k = 0; k < 8; ++k) {
+                        if (b >= NB && k >= 2) break;
                         es::simd<int8_t, 32 * NE> xa;
 #pragma unroll
                         for (int i = 0; i < NE; ++i) xa.template select<32, 1>(i * 32) = x.template select<32, 1>(i * FF + (b * 8 + k) * 32);
@@ -96,7 +107,7 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
                         es::simd<float, 16> sc;
                         if constexpr (ONE) {
                             es::simd<uint32_t, 16> lo = w.template select<16, RU>(b * BU + 1 + 2 * k), hi = w.template select<16, RU>(b * BU + 2 + 2 * k),
-                                                   h1 = w.template select<16, RU>(b * BU + 17 + k);
+                                                   h1 = w.template select<16, RU>(b * BU + H1 + k);
                             es::simd<uint32_t, 64> ix;
                             ix.template select<16, 1>(0) = ((lo & 255u) | ((h1 & 7u) << 8)) << 2;
                             ix.template select<16, 1>(16) = ((lo >> 8) | (((h1 >> 3) & 7u) << 8)) << 2;
@@ -111,7 +122,7 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
                             es::simd<int, 16> sgn = 1 - es::simd<int, 16>((h1 >> 15) << 1);
 #pragma unroll
                             for (int i = 0; i < NE; ++i)
-                                v.template select<16, 1>(i * 16) = (dot.template select<16, 1>(i * 16) << 3) + sgn * (int) sx[(i * NB + b) * 8 + k];
+                                v.template select<16, 1>(i * 16) = (dot.template select<16, 1>(i * 16) << 3) + sgn * (int) sx[i * NQ + b * 8 + k];
                             sc = d8 * es::simd<float, 16>(((h1 >> 11) & 14u) + 1u);
                         } else {
                             es::simd<uint32_t, 16> lo = w.template select<16, RU>(b * BU + 1 + 4 * k), hi = w.template select<16, RU>(b * BU + 2 + 4 * k),
@@ -135,7 +146,7 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
                         }
 #pragma unroll
                         for (int i = 0; i < NE; ++i)
-                            acc.template select<16, 1>(i * 16) += es::simd<float, 16>(v.template select<16, 1>(i * 16)) * sc * (float) dx[(i * NB + b) * 8 + k];
+                            acc.template select<16, 1>(i * 16) += es::simd<float, 16>(v.template select<16, 1>(i * 16)) * sc * (float) dx[i * NQ + b * 8 + k];
                     }
                 }
                 for (int i = 0; i < ne; ++i) es::block_store<float, 16>(a.part + (size_t) en[i] * D + row, acc.template select<16, 1>(i * 16));
@@ -145,13 +156,15 @@ void launch(const Args a, int groups, dpct::queue_ptr s) {
 }
 inline bool fits(const Args& a) {
     static const bool v = std::getenv("DS4_XDN") && std::atoi(std::getenv("DS4_XDN")) != 0;
+    if (v && a.td == kIQ1_SE) return a.n_embd == 5120 && a.n_ff == kSeCols;
     return v && a.n_embd == 5120 && (a.n_ff == 512 || a.n_ff == 768) && (a.td == kIQ1_S || a.td == kIQ2_XXS);
 }
 inline void go(const Args& a, int groups, int ne_max, dpct::queue_ptr s) {
-    const bool one = a.td == kIQ1_S;
+    const bool one = a.td == kIQ1_S || a.td == kIQ1_SE;
     auto run = [&](auto ne) {
         constexpr int NE = decltype(ne)::value;
-        if (one) { if (a.n_ff == 512) launch<true, 2, NE>(a, groups, s); else launch<true, 3, NE>(a, groups, s); }
+        if (a.td == kIQ1_SE) launch<true, 2, NE, true>(a, groups, s);
+        else if (one) { if (a.n_ff == 512) launch<true, 2, NE>(a, groups, s); else launch<true, 3, NE>(a, groups, s); }
         else { if (a.n_ff == 512) launch<false, 2, NE>(a, groups, s); else launch<false, 3, NE>(a, groups, s); }
     };
     // (IQ1_S with NE 1 came out wrong in the engine's check, NE 4 right with the same code: one token takes the NE 2 build)

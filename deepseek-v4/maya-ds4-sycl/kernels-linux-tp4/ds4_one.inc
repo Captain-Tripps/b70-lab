@@ -10,7 +10,7 @@
 namespace one {
 namespace es = sycl::ext::intel::esimd;
 constexpr int G = 32, NT = G * 64, D = 5120, H = 4, M = 24, C = 64, N = 80, P = 32;
-constexpr int QA = 1280, HD = 512, WIN = 128, HQ = 8192, RD = 64, TILE = 128, MT = 4;   // (MT: tokens a pass at most)
+constexpr int QA = 1280, HD = 512, WIN = 128, HQ = 8192, RD = 64, TILE = 128, MT = 6;   // (MT: tokens a pass at most)
 // the inputs of dot(), a token apart: words, sums, scales
 template <int K> constexpr int XW = K == D ? 1280 : 512;
 template <int K> constexpr int XS = K == D ? 512 : 128;
@@ -437,7 +437,7 @@ template <int T> void go2f(const HcFuse& a, const float* fn, const FfnOne& o, co
 bool ffn_in_one(const HcFuse& a, const float* fn, const FfnOne& o, int T, dpct::queue_ptr s) {
     if (T < 1 || T > one::MT || a.dim != one::D || a.hc != one::H || (o.ff != 512 && o.ff != 768) || !(o.lim > 0.f)) return false;
     const uint16_t* gw = one::gate16(o.gate, s); if (gw == nullptr) return false;
-    switch (T) { case 1: one::go2f<1>(a, fn, o, gw, s); break; case 2: one::go2f<2>(a, fn, o, gw, s); break; case 3: one::go2f<3>(a, fn, o, gw, s); break; default: one::go2f<4>(a, fn, o, gw, s); }
+    switch (T) { case 1: one::go2f<1>(a, fn, o, gw, s); break; case 2: one::go2f<2>(a, fn, o, gw, s); break; case 3: one::go2f<3>(a, fn, o, gw, s); break; case 4: one::go2f<4>(a, fn, o, gw, s); break; case 5: one::go2f<5>(a, fn, o, gw, s); break; default: one::go2f<6>(a, fn, o, gw, s); }
     return true;
 }
 // the positions' rotations are made by the functions finish_vec calls, once a pass and a set of frequencies: every layer reads them
@@ -453,7 +453,7 @@ bool attn_in_one(const HcFuse& a, const float* fn, const AttnOne& o, int T, dpct
             cs[t * 64 + i] = sycl::cos(ang); cs[t * 64 + 32 + i] = sycl::sin(ang);
         });
     }
-    switch (T) { case 1: one::go<1>(a, fn, o, cs, s); break; case 2: one::go<2>(a, fn, o, cs, s); break; case 3: one::go<3>(a, fn, o, cs, s); break; default: one::go<4>(a, fn, o, cs, s); }
+    switch (T) { case 1: one::go<1>(a, fn, o, cs, s); break; case 2: one::go<2>(a, fn, o, cs, s); break; case 3: one::go<3>(a, fn, o, cs, s); break; case 4: one::go<4>(a, fn, o, cs, s); break; case 5: one::go<5>(a, fn, o, cs, s); break; default: one::go<6>(a, fn, o, cs, s); }
     return true;
 }
 unsigned attn_in_one_err(dpct::queue_ptr s) { return one::buf(s).err[0]; }

@@ -56,6 +56,33 @@ SYCL_ESIMD_FUNCTION inline void unpack(es::simd<uint32_t, 16> q4, es::simd<uint3
         }
     }
 }
+// (own43) IQ2_XXS: the grid (256 x 8 bytes) at 0, the signs (128 x 8 bytes) at 2048
+SYCL_ESIMD_FUNCTION inline void load_xxs(const uint32_t* grid, const uint32_t* sign, int id) {
+    if (id < 8) es::slm_block_store<uint32_t, 64>(id * 256, es::block_load<uint32_t, 64>(grid + id * 64));
+    else if (id < 12) es::slm_block_store<uint32_t, 64>(2048 + (id - 8) * 256, es::block_load<uint32_t, 64>(sign + (id - 8) * 64));
+    es::barrier();
+}
+// 32 weights of 16 outputs (q4: the four grid indices, sg: 4 x 7 sign bits and the scale) as two FP16 tiles
+SYCL_ESIMD_FUNCTION inline void unpack_xxs(es::simd<uint32_t, 16> q4, es::simd<uint32_t, 16> sg, es::simd<float, 16> d8,
+                                           es::simd_view<es::simd<sycl::half, 512>, es::region1d_t<sycl::half, 512, 1>> B) {
+    es::simd<float, 16> scf = d8 * es::simd<float, 16>(((sg >> 28) << 1) + 1u);
+    es::simd<sycl::half, 16> sch = scf;
+    es::simd<sycl::half, 32> sc;
+    sc.template select<16, 2>(0) = sch; sc.template select<16, 2>(1) = sch;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+        es::simd<uint32_t, 16> gx = ((q4 >> (8 * l)) & 255u) << 3, sx = (((sg >> (7 * l)) & 127u) << 3) + 2048u;
+        es::simd<uint32_t, 32> g = es::slm_gather<uint32_t, 32, 2>(gx), m = es::slm_gather<uint32_t, 32, 2>(sx);
+        auto g16 = g.template bit_cast_view<uint16_t>(); auto m16 = m.template bit_cast_view<uint16_t>();
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            es::simd<uint16_t, 16> pr = g16.template select<16, 2>((p >> 1) * 32 + (p & 1)), mr = m16.template select<16, 2>((p >> 1) * 32 + (p & 1));
+            es::simd<short, 32> v = pr.template bit_cast_view<int8_t>(), n = mr.template bit_cast_view<int8_t>();   // (n: -1 where negative)
+            es::simd<short, 32> c = (v ^ n) - n;
+            B.template select<32, 1>((l * 4 + p) * 32) = es::simd<sycl::half, 32>(c) * sc;
+        }
+    }
+}
 struct Surf { const sycl::half* p; unsigned w, h, pitch; int x0; };
 inline Surf surf(const uint16_t* x, int cols, int rows) {   // (a 2D read's base is a multiple of 64 bytes)
     const uintptr_t a = (uintptr_t) x, b = a & ~(uintptr_t) 63;
@@ -71,14 +98,15 @@ void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D,
              uint16_t* h, dpct::queue_ptr s) {
     const uint32_t* tab = code_table(*s);
     const Surf f = surf(x, D, rows);
-    const int NG = FF / 16 / kTH, rb = D / 256 * 50, NT = D / 1024;
-    s->parallel_for(sycl::nd_range<1>((size_t) n_ent * NG * kTH, kTH),
+    const int NW = FF / 16, rb = D / 256 * 50, NT = D / 1024, all = n_ent * NW;   // (own42)
+    s->parallel_for(sycl::nd_range<1>((size_t) (all + kTH - 1) / kTH * kTH, kTH),
                     sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
                     [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
         es::slm_init<16384>();
-        const int gi = (int) it.get_group(0), id = (int) it.get_local_id(0), tl = (gi % NG) * kTH + id;
+        const int id = (int) it.get_local_id(0), gl = (int) it.get_global_id(0), en = gl / NW, tl = gl % NW;
         load_codes(tab, id);
-        es::simd<uint32_t, 4> ev = es::block_load<uint32_t, 4>((const uint32_t*) (ents + gi / NG), es::properties{es::alignment<4>});
+        if (gl >= all) return;
+        es::simd<uint32_t, 4> ev = es::block_load<uint32_t, 4>((const uint32_t*) (ents + en), es::properties{es::alignment<4>});
         const uint8_t* blob = (const uint8_t*) (((unsigned long long) (uint32_t) ev[1] << 32) | (uint32_t) ev[0]);
         const int row = (int) (uint32_t) ev[2], np = (int) (uint32_t) ev[3];
         const uint8_t* wr[2] = {blob + t0 + (size_t) (tl * 16) * rb, blob + t1 + (size_t) (tl * 16) * rb};
@@ -140,39 +168,55 @@ void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D,
         }
     });
 }
-template <int NB, int T, int M>
+template <int NB, int T, int M, bool TL = false, bool X2 = false>   // (own42: TL a quarter block after the NB)
 void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t t2, float* y, dpct::queue_ptr s) {
-    constexpr int D = 5120, FF = NB * 256, BU = 25, RU = NB * BU, NG = D / 16 / T / kTH;
+    constexpr int D = 5120, FF = NB * 256 + (TL ? 64 : 0), BU = X2 ? 33 : 25, RU = NB * BU + (TL ? (X2 ? 9 : 7) : 0), NG = D / 16 / T / kTH;
     static_assert(NG * T * kTH * 16 == D);
-    const uint32_t* tab = code_table(*s);
+    const uint32_t* tab = X2 ? nullptr : code_table(*s);
+    const uint32_t* grid = X2 ? (const uint32_t*) ds4_dev_table(iq2xxs_grid, *s) : nullptr;
+    const uint32_t* sign = X2 ? xd::sign_table(*s) : nullptr;
     const Surf f = surf(hx, FF, rows);
     s->parallel_for(sycl::nd_range<1>((size_t) n_ent * NG * kTH, kTH),
                     sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
                     [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
         es::slm_init<16384>();
         const int gi = (int) it.get_group(0), id = (int) it.get_local_id(0), tl = ((gi % NG) * kTH + id) * T;
-        load_codes(tab, id);
+        if constexpr (X2) load_xxs(grid, sign, id); else load_codes(tab, id);
         es::simd<uint32_t, 4> ev = es::block_load<uint32_t, 4>((const uint32_t*) (ents + gi / NG), es::properties{es::alignment<4>});
         const uint8_t* blob = (const uint8_t*) (((unsigned long long) (uint32_t) ev[1] << 32) | (uint32_t) ev[0]);
         const int row = (int) (uint32_t) ev[2], np = (int) (uint32_t) ev[3];
         Acc acc[T * M];
 #pragma unroll
         for (int m = 0; m < T * M; ++m) acc[m] = 0.f;
-        for (int b = 0; b < NB; ++b) {
-            es::simd<uint16_t, 16 * 26> w[T];   // [word of the block][16 outputs]
+        for (int b = 0; b < NB + (TL ? 1 : 0); ++b) {
+            const bool tb = TL && b == NB; const int H1 = tb ? 5 : 17;
+            es::simd<uint16_t, 16 * 34> w[T];   // [word of the block][16 outputs]
 #pragma unroll
             for (int t = 0; t < T; ++t)
 #pragma unroll
                 for (int r = 0; r < 16; ++r) {
+                    if constexpr (X2) {
+                        const uintptr_t a = (uintptr_t) (blob + t2 + (size_t) ((tl + t) * 16 + r) * RU * 2 + b * BU * 2);
+                        const uint32_t* wp = (const uint32_t*) (a & ~(uintptr_t) 3); es::simd<uint32_t, 18> v = 0u;   // (17 words: the last row's last block is 2 mod 4)
+                        if (tb) { v.template select<4, 1>(0) = es::block_load<uint32_t, 4>(wp, es::properties{es::alignment<4>}); v.template select<1, 1>(4) = es::block_load<uint32_t, 1>(wp + 4, es::properties{es::alignment<4>}); }
+                        else { v.template select<16, 1>(0) = es::block_load<uint32_t, 16>(wp, es::properties{es::alignment<4>}); v.template select<1, 1>(16) = es::block_load<uint32_t, 1>(wp + 16, es::properties{es::alignment<4>}); }
+                        es::simd<uint16_t, 36> u = v.template bit_cast_view<uint16_t>();
+                        if (a & 2) { es::simd<uint16_t, 33> z = u.template select<33, 1>(1); w[t].template select<33, 16>(r) = z; }
+                        else w[t].template select<33, 16>(r) = u.template select<33, 1>(0);
+                    } else {
                     const uintptr_t a = (uintptr_t) (blob + t2 + (size_t) ((tl + t) * 16 + r) * RU * 2 + b * BU * 2);
                     es::simd<uint32_t, 16> v; const uint32_t* wp = (const uint32_t*) (a & ~(uintptr_t) 3);   // (13 words: never past the row's last one)
+                    if (tb) v.template select<4, 1>(0) = es::block_load<uint32_t, 4>(wp, es::properties{es::alignment<4>});   // (never past the last row: 114 x 5120 - 14 is 2 mod 4)
+                    else {
                     v.template select<8, 1>(5) = es::block_load<uint32_t, 8>(wp + 5, es::properties{es::alignment<4>});
                     v.template select<8, 1>(0) = es::block_load<uint32_t, 8>(wp, es::properties{es::alignment<4>});
+                    }
                     es::simd<uint16_t, 32> u = v.template bit_cast_view<uint16_t>();
                     if (a & 2) { es::simd<uint16_t, 25> z = u.template select<25, 1>(1); w[t].template select<25, 16>(r) = z; }
                     else w[t].template select<25, 16>(r) = u.template select<25, 1>(0);
+                    }
                 }
-            for (int k = 0; k < 8; ++k) {
+            for (int k = 0; k < (tb ? 2 : 8); ++k) {
                 es::simd<sycl::half, 256> A[M];
 #pragma unroll
                 for (int m = 0; m < M; ++m)
@@ -182,10 +226,16 @@ void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t 
                     es::simd<uint16_t, 16> d16 = w[t].template select<16, 1>(0);
                     es::simd<sycl::half, 16> dhf = d16.template bit_cast_view<sycl::half>();
                     es::simd<float, 16> d8 = es::simd<float, 16>(dhf) * 0.125f;
-                    es::simd<uint32_t, 16> lo = w[t].template select<16, 1>((1 + 2 * k) * 16), hi = w[t].template select<16, 1>((2 + 2 * k) * 16),
-                                           h1 = w[t].template select<16, 1>((17 + k) * 16);
                     es::simd<sycl::half, 512> B;
+                    if constexpr (X2) {
+                        es::simd<uint32_t, 16> i0 = w[t].template select<16, 1>((1 + 4 * k) * 16), i1 = w[t].template select<16, 1>((2 + 4 * k) * 16),
+                                               s0 = w[t].template select<16, 1>((3 + 4 * k) * 16), s1 = w[t].template select<16, 1>((4 + 4 * k) * 16);
+                        unpack_xxs(i0 | (i1 << 16), s0 | (s1 << 16), d8, B.template select<512, 1>(0));
+                    } else {
+                    es::simd<uint32_t, 16> lo = w[t].template select<16, 1>((1 + 2 * k) * 16), hi = w[t].template select<16, 1>((2 + 2 * k) * 16),
+                                           h1 = w[t].template select<16, 1>((H1 + k) * 16);
                     unpack(lo | (hi << 16), h1, d8, B.template select<512, 1>(0));
+                    }
 #pragma unroll
                     for (int m = 0; m < M; ++m)
                         if (8 * m < np) {
