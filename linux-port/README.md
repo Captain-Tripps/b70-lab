@@ -1,4 +1,4 @@
-# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-22)
+# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-23)
 
 The test machine dual-boots **Windows 11** and **Ubuntu** (kernel 7.0, `xe` driver). Same four Arc Pro B70s,
 same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the engines that run on both.
@@ -23,7 +23,7 @@ yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both 
 | Model | Windows (live) | Linux (2026-12-15 / 18) | What changed |
 |---|---|---|---|
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
-| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live since 2026-12-22:** served, ten prompts at 400k, temp 0, second pass: **110.4** tok/s stock, **111.3** abliterated (two pairs on the same prompts: 74.7 / 72.5) | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22) |
+| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated (two pairs on the same prompts: 74.7 / 72.5). At 64k: **99** tok/s writing, **2,622** tok/s reading. 407k prompt: **140-142 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-25-to-4-times-faster-2026-12-23) and [long chats](#long-chats-write-faster-2026-12-23) |
 | DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
 | GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served ~45-47 / official drafted 41-47 | CLI animals **~78-79** tok/s (90.5% accept); prompt read **1,593 / 1,882** at 16k / 32k | Same live env as Windows. Early ~33 tok/s smoke was incomplete env. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
@@ -31,7 +31,87 @@ yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both 
 
 ## DeepSeek V4.1 Flash (`ds4`)
 
-Windows TP2 uses host-USM exchanges. Linux can peer; the live config does **not** enable peer AR for decode.
+Windows TP2 uses host-USM exchanges. On Linux, live since 2026-12-22, all four cards swap directly. Newest first.
+
+### Prompt reading, 2.5 to 4 times faster (2026-12-23)
+
+**Live on both 1214 models.** 4x B70, Ubuntu, Maya-XS (IQ1_S), 400k context, served, right answers on every row. Three
+updates went live the same day:
+
+| | 2026-12-22 | Update 1 | Update 2 | Update 3 |
+|---|---:|---:|---:|---:|
+| 407k tokens, time to first word | 590 s | 433 s | 195-197 s | **140-142 s** |
+| 50k tokens, time to first word | 51-53 s | 30 s | 20.5 s | **19.4-19.7 s** |
+| ~33k tokens, tok/s | 948-974 (at 131k context) | 1,625-1,693 | 2,325-2,346 | **2,423** |
+| Follow-up in the 50k chat, first word | not measured | 2.65 s | 0.91 s | **0.86 s** |
+
+At 64k the live server reads **2,622 tok/s** (two fresh reads, 2,602 and 2,643).
+
+Most of it came from two questions: is every card doing the same work, and is a kernel running small jobs one by one?
+
+| Change | Switch | Measured alone |
+|---|---|---|
+| Unpack a busy expert's weights once (16+ rows) | `DS4_FAT_ROWS=16` | 948-974 -> 1,328-1,359 tok/s (32.5k, 131k context) |
+| Bigger chunks, 1,024 -> 2,048 -> 3,072 | `DS4_CHUNK=3072` | 2,048 -> 3,072: 1,629 / 1,693 -> 1,688 / 1,781 |
+| Direct card-to-card sums for prompts too | `DS4_AR_PF=1` | exact, 68 billion values compared |
+| Split the index search over the cards | `DS4_IX_TP=1` | 206k: 1,267 -> 1,821 tok/s. 846 million picks compared, 0 different |
+| All busy experts of a layer in one job | `DS4_BUSY1=1` | +4.7% at 32.5k, +6% at 8.4k. Within 4e-4 of the old path |
+| Attention queries kept in VRAM, so more than one group fits on a core | `DS4_ATTN_QV=1` | 8.35 -> 3.47 ms a call, 0 of 14.3 million values different |
+| Index search on the matrix units | `DS4_IX_X=1`, `DS4_IX_P=1` | see the next section |
+
+- **Index search.** Every card scored every token against every key, the same work four times. Now each card takes a
+  quarter of the tokens and they swap the picks.
+- **Memory.** `DS4_ATTN_SLAB_MB=24` frees the room that chunks of 3,072 need at 400k. 4,096 was no faster and left
+  almost no free memory. Dropping to 262k context gained only 3-5%, so 400k stays.
+- **Short messages.** Prompts of 64 tokens and up now take the chunk path (`DS4_CHUNK_MIN=64`): 499 tokens went from
+  1.98 to 0.82 s.
+
+### Long chats write faster (2026-12-23)
+
+**Live on both 1214 models (update 3).** A step got slower as the chat grew, and all of that growth was in two places: the
+index search and the sparse attention. Both ran on the ordinary vector units. They now run on the matrix units (XMX).
+
+Update 2 against update 3, abliterated, drafting on, one run each. The average is six replies (story, code and chat at
+temperature 1 and 0):
+
+| Chat length | 2-token step, ms | 6-token step, ms | Six-reply average, tok/s |
+|---|---:|---:|---:|
+| Short | 21.0 -> 20.1 | 33.8 -> 32.9 | 89 -> 102 |
+| ~44k tokens | 24.6 -> 21.0 | 39.6 -> 33.9 | 81 -> **99** |
+| ~179k tokens | 26.1 -> 21.4 | 43.3 -> 34.3 | 80 -> **94** |
+
+The short-chat average is mostly luck in which guesses were kept: the steps themselves are 3-5% shorter. On the live
+server at 64k, 12 replies averaged **99 tok/s** (code 126, chat 88, story 84).
+
+| Ten-prompt average, temperature 0, last pass | Update 2 | Update 3 |
+|---|---:|---:|
+| Stock, tok/s | 109.5 | **116.2** |
+| Abliterated, tok/s | 111.1 | **117.2** |
+
+- **Index scores (`DS4_IX_X=1`).** The old kernel unpacked 4-bit keys to FP32. At 200k keys, two tokens: 744 -> 81 us.
+- **Index picks (`DS4_IX_P=1`).** One job a row instead of a stop after every 1,024 scores: 178 -> 121 us. Scores and
+  picks are exact: about 90,000 calls redone the old way inside the engine, 0 different.
+- **Sparse attention (`DS4_SA_X=1`).** One job a layer, 20 threads a token: 83-106 -> about 30 us a layer.
+- **Sparse attention is not bit-identical.** It rounds differently: across about 290,000 calls the worst head was 2.1e-05
+  off. The same prompt and seed can give different text than the build before it.
+- **Two chats at once.** Two ~44k chats: 89-90 -> 93-108 tok/s together. Two short chats: no clear change (stock
+  113 -> 120, abliterated 117 -> 111).
+
+**Checked before going live, both models:** 24 and 8 mixed soak rounds, images, a 407k-token chat with a second chat beside
+it, restart with saved chats, and chats saved by the old build reopened in the new one (abliterated only). 0 problems.
+
+**Traps from these two rounds:**
+- Allocating or freeing USM inside the layer loop while other cards submit work can deadlock. A debug build
+  that did it froze 4 of 4 runs. Keep the buffers.
+- A kernel compiles the first time it is used, about 0.9 s a card. One reply ran at 5 tok/s because of it. Run every path
+  once before measuring or going live.
+- The main thread checked for "all cards done" every 50 ms, which rounded every chunk read up to a multiple of that. Every
+  0.1 ms fixed it.
+- In an ESIMD kernel, `if (scalar) simd = value;` cleared lanes 1-15 whatever the condition said. Use `merge` with a mask.
+- `DS4_INDEX_TC=1`, the engine's older matrix-unit index search, halved prompt reading (843-885 tok/s). Leave it off.
+
+**Next:** the rest of a writing step (experts, projections, card exchanges), then the same treatment for GLM-5.3-Flash and
+Qwen3.8-Flash-Next.
 
 ### Four cards on every layer (2026-12-22)
 
@@ -71,7 +151,8 @@ the tightest card. A 407k-token prompt, images and a second chat beside it all p
 the CPU already queues work ahead of the cards. Splitting experts whole instead of in even slices was only simulated:
 it would load the busiest card 1.55 to 2.23 times as much.
 
-**Not answered yet:** prompt reading speed (a 50k document takes about 52 s to the first word) and why cards spend most
+**Not answered on this date:** prompt reading speed (a 50k document took about 52 s to the first word; [fixed on
+2026-12-23](#prompt-reading-25-to-4-times-faster-2026-12-23)) and why cards spend most
 of a pass outside the big weight reads.
 
 ### Merged jobs, 16-bit routers and the Engram split (2026-12-22)
@@ -138,7 +219,8 @@ beside it, restart with saved chats, and chats saved by the old build reopened i
 
 **Tried and dropped:** sharpening the drafter's sampling temperature. 0.55, 0.7 and 0.85 measured the same, 1.0 was slower.
 
-**Next:** split the drafter's word-bias step over the cards and merge its small launches. Prompt reading has not moved.
+**Next:** split the drafter's word-bias step over the cards and merge its small launches. Prompt reading did not move here;
+it did [the next day](#prompt-reading-25-to-4-times-faster-2026-12-23).
 
 ### Two pairs of cards (2026-12-15, superseded)
 

@@ -3,6 +3,11 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-23
+- **DeepSeek V4.1 Flash on Linux: long chats write faster, live on stock and abliterated.** ~44k chat 81 -> 99 tok/s, ~179k chat 80 -> 94 (six replies, one run each). Ten short prompts 109.5 -> 116.2 stock, 111.1 -> 117.2 abliterated. The index search and the sparse attention now run on the matrix units. [linux-port](linux-port/#long-chats-write-faster-2026-12-23).
+- **DeepSeek V4.1 Flash on Linux: prompt reading 2.5 to 4 times faster, live.** 407k tokens to the first word: 590 -> 140-142 s. 50k: 51-53 -> 19.4-19.7 s. 64k reads at 2,622 tok/s. [linux-port](linux-port/#prompt-reading-25-to-4-times-faster-2026-12-23).
+- **Fixed old notes.** The README still said live DeepSeek on Linux uses the host all-reduce. It has used direct card-to-card swaps since 2026-12-22.
+
 ## 2026-12-22
 - **DeepSeek V4.1 Flash on Linux: faster drafting, live on stock and abliterated.** Ten prompts at 400k, temperature 0: 103.6 -> 110.4 tok/s stock, 101.7 -> 111.3 abliterated. Stories 74-77 -> 83-85, chat 80-85 -> 89-95. Looser stop cutoff, early stop, the drafter split over four cards, and token draws that use the whole card. [linux-port](linux-port/#faster-drafting-2026-12-22).
 - **DeepSeek V4.1 Flash on Linux: merged kernel launches, BF16 routers, Engram split, live.** 91.9 -> 103.5 tok/s stock, 90.1 -> 101.5 abliterated, same conditions. Every expert, the drafter's included, now fits in VRAM at 400k. Prompt reading did not get faster. [linux-port](linux-port/#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22).
