@@ -4,7 +4,7 @@ $root = 'D:\maya-sycl'
 $dir = Join-Path $root 'experiments\codex-decode-fusion-audit-20261112'
 $exe = Join-Path $dir 'fused-tree\link\generate.exe'
 $vtune = 'C:\Program Files (x86)\Intel\oneAPI\vtune\2026.0\bin64\vtune.exe'
-$proxy = 'http://100.89.126.50:8080'
+$proxy = 'http://localhost:8080'
 $expected = 'a33f023ca298a628807bfc74ec715760918d175907c50a3bb8ff69ddbd6eca44'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected experimental executable' }
 if ((Invoke-RestMethod "$proxy/running" -TimeoutSec 5).running.Count -gt 0) { throw 'Proxy has a loaded model' }

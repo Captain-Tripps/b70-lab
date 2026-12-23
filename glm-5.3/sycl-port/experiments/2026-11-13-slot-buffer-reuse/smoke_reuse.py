@@ -18,7 +18,7 @@ def req(label, msgs, max_tokens=64):
     body = {'model': 'glm-5.3-flash-maya-sycl', 'messages': msgs, 'max_tokens': max_tokens, 'temperature': 0,
             'seed': 1, 'stream': True, 'stream_options': {'include_usage': True},
             'chat_template_kwargs': {'enable_thinking': False}}
-    request = urllib.request.Request('http://100.89.126.50:8080/v1/chat/completions', data=json.dumps(body).encode(),
+    request = urllib.request.Request('http://localhost:8080/v1/chat/completions', data=json.dumps(body).encode(),
                                      headers={'Content-Type': 'application/json'})
     t = time.perf_counter(); first = None; usage = None; answer = []
     with urllib.request.urlopen(request, timeout=1800) as response:

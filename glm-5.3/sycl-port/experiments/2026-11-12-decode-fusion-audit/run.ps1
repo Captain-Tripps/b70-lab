@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = 'D:\maya-sycl'
 $dir = Join-Path $root 'experiments\codex-decode-fusion-audit-20261112'
 $exe = Join-Path $root 'rt-glm-branch-20261112\generate.exe'
-$proxy = 'http://100.89.126.50:8080'
+$proxy = 'http://localhost:8080'
 $expected = 'f89820fe92e49ffa6e563b538d5dc5aebe9b246e95d29d523f3e76f0ed0acea8'
 if ($Arm -like 'audit-*') {
     $exe = Join-Path $dir 'instrumented-tree\link\generate.exe'

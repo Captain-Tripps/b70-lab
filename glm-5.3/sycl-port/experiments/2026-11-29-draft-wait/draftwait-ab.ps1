@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $dir = 'D:\maya-sycl\experiments\claude-glm-draftwait-20261129'
 $k3 = 'D:\maya-sycl\experiments\claude-glm-k3-20261128'
 $py = 'D:\AI\Training\zeus-lora\.venv\Scripts\python.exe'
-$proxy = 'http://100.89.126.50:8080'
+$proxy = 'http://localhost:8080'
 $model = 'glm-5.3-flash-maya-sycl'
 $h = @{ Authorization = 'Bearer llama-swap' }
 $liveCfg = 'D:\maya-sycl\configs\glm-maya-sycl-128k.json'

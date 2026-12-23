@@ -8,7 +8,7 @@ original=json.loads((work/'experiments'/'codex-20261110'/'baseline2.json').read_
 cfg=json.loads(json.dumps(original))
 cfg['log']=str(root/'engine.log');cfg['env']['STRATA_GLM_SLOT_DIR']=str(root/'slots');cfg['env']['STRATA_GLM_RESERVE_MB']='3072'
 (root/'ram.json').write_text(json.dumps(cfg,indent=2),encoding='utf8')
-preflight=r'''$r=Invoke-RestMethod http://100.89.126.50:8080/running -TimeoutSec 5;if (@($r.running).Count -gt 0) {throw 'swap in use'};if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(generate|llama-server)\.exe$' }) {throw 'GPU model in use'};$g=@((Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples | Where-Object { $_.InstanceName -notmatch '0x000159ed' } | ForEach-Object {$_.CookedValue/1GB});if ($g.Count -lt 4 -or ($g | Measure-Object -Maximum).Maximum -gt 1.2) {throw 'GPU not clear'}'''
+preflight=r'''$r=Invoke-RestMethod http://localhost:8080/running -TimeoutSec 5;if (@($r.running).Count -gt 0) {throw 'swap in use'};if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(generate|llama-server)\.exe$' }) {throw 'GPU model in use'};$g=@((Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples | Where-Object { $_.InstanceName -notmatch '0x000159ed' } | ForEach-Object {$_.CookedValue/1GB});if ($g.Count -lt 4 -or ($g | Measure-Object -Maximum).Maximum -gt 1.2) {throw 'GPU not clear'}'''
 subprocess.run(['powershell.exe','-NoProfile','-Command',preflight],check=True,timeout=60)
 env={k:v for k,v in os.environ.items() if not k.upper().startswith(('MAYA_','STRATA_','SYCL_','ZE_','ZES_','UR_','ONEAPI_DEVICE_SELECTOR'))}
 class Mem(ctypes.Structure):
@@ -24,7 +24,7 @@ def watcher():
     log.write(json.dumps({'time':time.time(),'free_bytes':m.free,'total_bytes':m.total,'load':m.load})+'\n');log.flush()
     if m.free<16*1024**3:abort_reason.append('physical memory below 16 GiB');abort.set()
    try:
-    if read_json('http://100.89.126.50:8080/running').get('running'):
+    if read_json('http://localhost:8080/running').get('running'):
      abort_reason.append('proxy started a model');abort.set()
    except Exception:
     abort_reason.append('proxy state unavailable');abort.set()

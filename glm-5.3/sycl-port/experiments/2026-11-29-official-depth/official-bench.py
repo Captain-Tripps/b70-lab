@@ -15,7 +15,7 @@ import strata_tokenizer as ST
 
 out_path = sys.argv[1]
 depths = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "32768,65536,127000").split(",")]
-base = "http://100.89.126.50:8080/v1"
+base = "http://localhost:8080/v1"
 model = "glm-5.3-flash-maya-sycl"
 tk = ST.Tokenizer.from_dir("D:/maya-sycl/glm-m/pack/tokenizer")
 

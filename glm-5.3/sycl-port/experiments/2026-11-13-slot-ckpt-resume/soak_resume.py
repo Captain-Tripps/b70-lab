@@ -12,7 +12,7 @@ run.mkdir(parents=True, exist_ok=False)
 seconds = int(os.environ.get('SLOT_SOAK_SECONDS', '1800'))
 PROMOTED = '16ad8a269af9004c2001b815edbf816919474532d0c2f96bdea61fa499579d21'
 LIVE_SERVER = '76185526a58aa06193233b0d9d0f8b7282e6ce888b31004be9cad6dc3140971f'
-PROXY = 'http://100.89.126.50:8080'
+PROXY = 'http://localhost:8080'
 base = 'http://127.0.0.1:9080'
 
 
@@ -28,7 +28,7 @@ if cfg['env'].get('STRATA_GLM_SLOT_CARRY_CKPT') != '1' or cfg['env'].get('STRATA
 cfg['log'] = str(run / 'engine.log')
 (run / 'config.json').write_text(json.dumps(cfg, indent=2), encoding='utf8')
 
-preflight = r'''$r=Invoke-RestMethod http://100.89.126.50:8080/running -TimeoutSec 5;if (@($r.running).Count -gt 0) {throw 'swap in use'};if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(generate|llama-server)\.exe$' }) {throw 'GPU model in use'};$g=@((Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples | Where-Object { $_.InstanceName -notmatch '0x000159ed' } | ForEach-Object {$_.CookedValue/1GB});if ($g.Count -lt 4 -or ($g | Measure-Object -Maximum).Maximum -gt 1.2) {throw 'GPU not clear'}'''
+preflight = r'''$r=Invoke-RestMethod http://localhost:8080/running -TimeoutSec 5;if (@($r.running).Count -gt 0) {throw 'swap in use'};if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(generate|llama-server)\.exe$' }) {throw 'GPU model in use'};$g=@((Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples | Where-Object { $_.InstanceName -notmatch '0x000159ed' } | ForEach-Object {$_.CookedValue/1GB});if ($g.Count -lt 4 -or ($g | Measure-Object -Maximum).Maximum -gt 1.2) {throw 'GPU not clear'}'''
 subprocess.run(['powershell.exe', '-NoProfile', '-Command', preflight], check=True, timeout=60)
 env = {k: v for k, v in os.environ.items()
        if not k.upper().startswith(('MAYA_', 'STRATA_', 'SYCL_', 'ZE_', 'ZES_', 'UR_', 'ONEAPI_DEVICE_SELECTOR'))}

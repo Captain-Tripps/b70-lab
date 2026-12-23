@@ -1,6 +1,6 @@
 import json, sys, time, urllib.request
 
-base = 'http://100.89.126.50:8080'
+base = 'http://localhost:8080'
 system = {'role': 'system', 'content': 'You are a concise lab assistant.'}
 longtext = ' '.join(f'Line {i}: sensor {i % 17} read {(i * 37) % 1000} units at step {i}.' for i in range(1400))
 shorttext = 'The quick check passed on all four cards and the queue is empty.'
