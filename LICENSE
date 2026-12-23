@@ -20,5 +20,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This license covers the documentation and scripts written for this repository.
-Files derived from llama.cpp or Strata remain under their own MIT licenses; see LICENSES/.
+This license covers the documentation, scripts and kernels written for this repository.
+Files derived from llama.cpp, Strata or Project Maya remain under their own MIT licenses; see LICENSES/.

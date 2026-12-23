@@ -111,10 +111,17 @@ This builds on a lot of other people's work: the ggml / llama.cpp authors and th
 reviewers (arthw and others); MTP / DSpark speculative decoding in llama.cpp (am17an, PR #25784); the Q8_0 ESIMD /
 wide-load work by cwriter (#29186) and iki007's SYCL fork; Unsloth's GGUF quants; Project Maya's GLM-5.3 engine and quants (Peasant Smith and contributors), which the SYCL port starts from; Intel's SYCLomatic;
 the Strata engine (Niko1221 and contributors, with the B70 work from hotschmoe and SergiioB); ISTA-DASLab's
-GSQ-RCO quant. Mistakes in this repo are ours, not theirs.
+GSQ-RCO quant. The four-card DeepSeek work borrows ideas, not code, from Radiance (StillDeadcode) and the RadianceTP4-Lab notes
+(Pearcenator). Mistakes in this repo are ours, not theirs.
+
+## Using this work
+
+Take whatever helps. If you reuse code from here, the MIT license asks you to keep the copyright notice. If you reuse an idea or a
+number, please credit **Captain-Tripps / b70-lab** and link this repo. GitHub's "Cite this repository" button has the reference
+([CITATION.cff](CITATION.cff)).
 
 ## License
 
-Docs and scripts written for this repo: see [LICENSE](LICENSE). Patches and files derived from llama.cpp, Strata and Project Maya stay under
+Docs, scripts and kernels written for this repo: see [LICENSE](LICENSE). Patches and files derived from llama.cpp, Strata and Project Maya stay under
 their MIT licenses; the original notices are in [LICENSES/](LICENSES/) and each patch file names its source.
 No model weights or binaries are included.
