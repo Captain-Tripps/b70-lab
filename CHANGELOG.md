@@ -3,6 +3,12 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-24
+- **GLM-5.3-Flash on Linux runs on two pairs of cards, live on stock and abliterated.** Writing 65.1 -> 72.0 tok/s stock, 62.9 -> 67.5 abliterated; two chats together 57.2 -> 65.8 and 55.1 -> 61.5. Reading is level with the old layout: 111,498 tokens in 48.8-49.7 s. The first version read long prompts 20-25% slower. All 64 attention heads sharing one fetch of the source rows won most of that back. Patch and settings included. [experiment](glm-5.3/sycl-port/experiments/2026-12-24-two-pairs-linux/).
+- **GLM-5.3-Flash on Linux: Q6_K core weights on the matrix units, live.** Ten prompts 60.1 -> 64.9 tok/s stock, 57.6 -> 62.8 abliterated.
+- **DeepSeek V4.1 Flash on Linux: faster writing and fresh text, live on stock and abliterated.** Ten prompts 120.6 -> 124.0 tok/s stock, 115.2 -> 119.2 abliterated, then ~2.7% less time for the same work. First read of 136k tokens never seen before: 42.2 -> 30.5 s with 64 disk readers. [linux-port](linux-port/#writing-and-fresh-text-2026-12-24).
+- **Corrected:** the Q6_K matrix-unit note compared 138 us with a Windows time of 176. On Linux the old kernel takes 162 us, so the gain for one token is ~14%.
+
 ## 2026-12-23
 - **Qwen3.8-Flash-Next on Linux: short prompts answer sooner, live on stock and abliterated.** New 100- and 300-entry chats: first word 2.1-2.3 -> 1.4-1.55 s. Two environment settings, one of which also removes a rare failed start. [linux-port](linux-port/#flash-next-short-prompts-2026-12-23).
 - **GLM-5.3-Flash: Q6_K weights fed to the matrix units without unpacking, one-card test.** 138 us for one layer's q, k and v, and only reading those 82.6 MB takes 137 us. Exact. Not in the engine yet. [experiment](glm-5.3/sycl-port/experiments/2026-12-23-q6k-matrix-units/).

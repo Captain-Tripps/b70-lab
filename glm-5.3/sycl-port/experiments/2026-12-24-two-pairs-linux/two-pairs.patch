@@ -1,0 +1,2977 @@
+diff --git a/src/core/glm_dflash.dp.cpp b/src/core/glm_dflash.dp.cpp
+index 76aae10..7689bbe 100755
+--- a/src/core/glm_dflash.dp.cpp
++++ b/src/core/glm_dflash.dp.cpp
+@@ -23,6 +23,7 @@
+ 
+ #include "glm_fast_state.hpp"
+ #include "glm_winq.hpp"   // (winq) STRATA_GLM_WIN_QCTX
++#include "glm_tp.hpp"   // (tp4)
+ #include "pti_tl.hpp"   // (gpti) STRATA_GLM_PTI
+ namespace { struct GlmPtiBoot { GlmPtiBoot() { if (std::getenv("STRATA_GLM_PTI")) pti_tl::load(); } } glm_pti_boot_; }
+ #include "strata/artifact/gguf_reader.hpp"
+@@ -2803,6 +2804,13 @@ bool Glm5Model::dflash_bind(std::string& err) {
+     Glm5Model* tail = this;
+     while (tail->split_next_) tail = tail->split_next_.get();
+     GlmDflash* D = tail->dflash_.get();
++    if (glm_df_ext_dev() >= 0) {   // (tp9)
++        D = glm_df_ext().model != nullptr ? static_cast<Glm5Model*>(glm_df_ext().model)->dflash_.get() : nullptr;
++        if (D == nullptr && !dflash_path_.empty()) {
++            err = "glm dflash: MAYA_GLM_DFLASH_DEV=" + std::to_string(glm_df_ext_dev()) + " is not a partner's card";
++            return false;
++        }
++    }
+     if (D == nullptr) {
+         // asked for and not loaded (the slow path already said why it drafts nothing): an error, not a quiet decode
+         // without drafting
+@@ -2822,7 +2830,7 @@ bool Glm5Model::dflash_bind(std::string& err) {
+         err = "glm dflash: the NextN (MTP) draft block is loaded too - DFlash replaces it (MAYA_GLM_NO_MTP=1)";
+         return false;
+     }
+-    if (tail->dev_ != D->dev()) {
++    if (glm_df_ext_dev() < 0 && tail->dev_ != D->dev()) {
+         err = "glm dflash: the draft sits on CUDA" + std::to_string(D->dev()) + ", the head on CUDA" +
+               std::to_string(tail->dev_);
+         return false;
+@@ -2893,6 +2901,12 @@ bool Glm5Model::dflash_bind(std::string& err) {
+     return true;
+ }
+ 
++// (tp10) the stream means of n rows
++void glm_hc_mean(const float* R, int hc, int E, float* o, int n, dpct::queue_ptr s) {
++    s->parallel_for(sycl::nd_range<3>(sycl::range(1, 1, n) * sycl::range(1, 1, 256), sycl::range(1, 1, 256)),
++                    [=](sycl::nd_item<3> item_ct1) { hc_mean_kernel(R, hc, E, o); });
++}
++
+ // rows [0, n) of R (hc x n_embd floats each, positions p0..): the input of layer il.  The rows the drafter reads -
+ // at or past cap_floor_ - leave as their stream mean through `scratch` (at least min(n, rows) rows) to the staging
+ void Glm5Model::dflash_capture(int il, const float *R, int n, int64_t p0,
+@@ -2905,7 +2919,8 @@ void Glm5Model::dflash_capture(int il, const float *R, int n, int64_t p0,
+     const int t0 = (int) std::max<int64_t>(0, cap_floor_ - p0);
+     for (int a = t0; a < n; a += rows) {
+         const int m = std::min(rows, n - a);
+-        {
++        const float* const sc = R != nullptr ? scratch : scratch + (size_t) a * E;   // (tp10) no R: the means are made
++        if (R != nullptr) {
+             auto exp_props = sycl::ext::oneapi::experimental::properties{
+                 sycl::ext::oneapi::experimental::use_root_sync};
+ 
+@@ -2937,11 +2952,11 @@ void Glm5Model::dflash_capture(int il, const float *R, int n, int64_t p0,
+             if (glm_wq_on() && glm_wq_env("STRATA_GLM_WQ_CAP2D") == 0) {
+                 for (int r = 0; r < len; ++r)
+                     s->memcpy((char*) cap_d_->stage_row(p, k) + (size_t) r * cap_d_->stage_pitch(),
+-                              scratch + (size_t) (i + r) * E, (size_t) E * sizeof(float));
++                              sc + (size_t) (i + r) * E, (size_t) E * sizeof(float));
+             } else
+             dpct::async_dpct_memcpy(
+                 cap_d_->stage_row(p, k), (size_t)cap_d_->stage_pitch(),
+-                scratch + (size_t)i * E, (size_t)E * sizeof(float),
++                sc + (size_t)i * E, (size_t)E * sizeof(float),
+                 (size_t)E * sizeof(float), (size_t)len, dpct::device_to_host,
+                 *s);
+             for (int j = 0; j < len; ++j) cap_d_->staged(p + j, k);
+@@ -2980,7 +2995,8 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+     const int n_max_req = n_max;
+     if (n_max < 0) n_max = D.block() - 1;   // the default: the drafter's whole block (see below for a split)
+     n_max = std::max(1, std::min({n_max, D.block() - 1, kWinMax - 1}));
+-    const WSlot& head = tail->ws_map_.at("output.weight");
++    static const WSlot ext_head = {nullptr, glm_df_ext().type, glm_df_ext().q, glm_df_ext().n_in, glm_df_ext().n_out};   // (tp9)
++    const WSlot& head = glm_df_ext().model != nullptr ? ext_head : tail->ws_map_.at("output.weight");
+     static const bool prof = getenv("STRATA_GLM_DFLASH_PROF") != nullptr;
+     // STRATA_GLM_DFLASH_TL=<file>: a line a pipelined round - ms from its anchor's start: drafts ready, drafts pushed,
+     // each pick (the tokens out of the last part), the commit done
+@@ -3095,7 +3111,7 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+                                                                        sycl::property::queue::in_order()});
+                 }
+             }
+-            if (x.flag_h == nullptr) {
++            if (m->split_next_ != nullptr && x.flag_h == nullptr) {   // (tp4: a partner sends no hop)
+                 // in the RECEIVER's context (the next part's: its own, or the shared one for the last part) - a
+                 // running kernel's invalidate fence did not see a write to a flag of another context (11-28 W3 hang)
+                 Glm5Model* nx = m->split_next_.get();
+@@ -3108,7 +3124,12 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+             }
+             // the hop rows too, in this (the sender's) context: its kernels' writes to a shared-context buffer were
+             // not all out when the flag was (11-28 W3-W7: the next part's layers hung on the rows)
+-            if (x.hop_own == nullptr) {
++            if (GlmTp* TN = m->split_next_ != nullptr && x.flag2_h == nullptr ? glm_tp_on(m->split_next_.get()) : nullptr; TN != nullptr && TN->peer != nullptr) {
++                x.flag2_h = sycl::malloc_host<unsigned>(16, glm_wq_context(((Glm5Model*) TN->peer)->fast_->cs->get_device()));
++                if (x.flag2_h == nullptr) return false;
++                std::memset(x.flag2_h, 0, 16 * sizeof(unsigned));
++            }
++            if (m->split_next_ != nullptr && x.hop_own == nullptr) {
+                 const size_t n = (size_t) 2 * kPipeMax * g_.hc * g_.n_embd;
+                 x.hop_own = sycl::malloc_host<float>(n, glm_wq_context(PF->cs->get_device()));
+                 if (x.hop_own == nullptr) return false;
+@@ -3117,7 +3138,7 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+             x.hop_shared = PF->win.hop_h;
+             for (int i = 0; i < 3; ++i) x.shared[i] = *qs[i];
+             if (glm_wq_env("STRATA_GLM_WQ_NOSWAP") == 0) {   // (debug control: =1 keeps the shared queues, flags only)
+-                PF->win.hop_h = x.hop_own;
++                if (x.hop_own != nullptr) PF->win.hop_h = x.hop_own;
+                 for (int i = 0; i < 3; ++i) *qs[i] = x.own[i];
+             }
+         } else {
+@@ -3174,9 +3195,16 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+         const std::function<void()> f;
+         ~Drain() { f(); }
+     } drain_on_exit{drain};
+-    if (pipe && glm_wq_on() && !tail->head_split_ready()) {
++    if (pipe && glm_wq_on() && !tail->head_split_ready() && (getenv("STRATA_GLM_TP_PEER") == nullptr || getenv("STRATA_GLM_TP_DIRECT") != nullptr)) {
+         wq_guard.f = [&] {
+             for (Glm5Model* m = this; m != tail; m = m->split_next_.get()) wq_part(m, false);
++            for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())   // (tp4) the partners' queues, then the pairs' memory
++                if (GlmTp* T0 = glm_tp_on(m); T0 != nullptr && T0->peer != nullptr) {
++                    Glm5Model* P = (Glm5Model*) T0->peer;
++                    m->fast_->cs->wait();
++                    wq_part(P, false);
++                    glm_tp_private(T0, *m->fast_->cs, glm_tp_on(P), *P->fast_->cs, false);
++                }
+             dpct::select_device(dev_);
+         };
+         int nq = 0;
+@@ -3186,6 +3214,18 @@ bool Glm5Model::decode_dflash(strata::kernels::SamplerParams &sp,
+                 return false;
+             }
+         dpct::select_device(dev_);
++        for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())   // (tp4)
++            if (GlmTp* T0 = glm_tp_on(m); T0 != nullptr && T0->peer != nullptr) {
++                Glm5Model* P = (Glm5Model*) T0->peer;
++                m->fast_->cs->wait();
++                if (!wq_part(P, true) || !glm_tp_private(T0, *m->fast_->cs, glm_tp_on(P), *P->fast_->cs, true)) {
++                    err = "glm tp: the pair's memory does not open for its private queues";
++                    return false;
++                }
++                static int said = 0;
++                if (said++ < 4) std::fprintf(stderr, "glm tp: part %d and its partner on private queues\n", m->part_);
++            }
++        dpct::select_device(dev_);
+         static bool wq_said = false;
+         if (!wq_said) {
+             wq_said = true;
+diff --git a/src/core/glm_fast_path.dp.cpp b/src/core/glm_fast_path.dp.cpp
+index ae569d8..d153226 100755
+--- a/src/core/glm_fast_path.dp.cpp
++++ b/src/core/glm_fast_path.dp.cpp
+@@ -6725,6 +6725,8 @@ bool Glm5Model::fast_layers(int64_t p, bool hop_in, std::string &err) try {
+             if (layer_sync && Ly.moe) s->wait();
+         }
+         if (maya_env("MAYA_TRACE_SYNC")) { s->wait(); static int tl = 0; if (tl++ < 200) { std::fprintf(stderr, "TRACE layer %d start (previous done)\n", il); std::fflush(stderr); } }  // MAYA_TRACE
++        if (F->win.pipe_t > 0 && F->win.from != nullptr)   // (tp5) a wrong guess: no more of its layers
++            if (GlmTp* Tg = glm_tp_on(this); Tg != nullptr && !glm_tp_gate(Tg, F->win.bank * kPipeMax + F->win.pipe_t, il, F->win.from, F->win.pipe_t)) break;
+         // a pipelined window's token: is it past a wrong draft by now (its heavy kernels then do nothing).  The
+         // window's first token never is (the first wrong draft is token 1 or later): its first layer here clears the
+         // flag a cancelled token may have left, and its other layers go without the gate (a host-memory read each)
+@@ -6837,6 +6839,12 @@ bool Glm5Model::fast_layers(int64_t p, bool hop_in, std::string &err) try {
+                     const double c6 = tm(q4, 6), c3 = tm(q4, 3), cq = tm(q4, 1);
+                     std::fprintf(stderr, "glm mvb tp: dev %d rows/4: all6 %.1f q6x3 %.1f q %.1f | in/4: q6x3 %.1f q %.1f | rows/4 x4 cols: all6 %.1f q6x3 %.1f q %.1f us (n_in %d n_out %d)\n",
+                                  dev_, r6, r3, rq, k3, kq, c6, c3, cq, j[0].n_in, j[0].n_out);
++                    for (int nc = 1; nc <= 4; ++nc) {   // (glm-tpu)
++                        gf::MvJob w4[6];
++                        for (int i = 0; i < 6; ++i) { w4[i] = j[i]; w4[i].ncol = nc; w4[i].xq_cstride = w4[i].xf_cstride = w4[i].y_cstride = 0; }
++                        std::fprintf(stderr, "glm mvb full: dev %d %d tokens: all6 %.1f q6x3 %.1f bf16 x3 %.1f | f_a %.1f g_a %.1f beta %.1f us (rows %d %d %d)\n", dev_, nc,
++                                     tm(w4, 6), tm(w4, 3), tm(w4 + 3, 3), tm(w4 + 3, 1), tm(w4 + 4, 1), tm(w4 + 5, 1), j[3].n_out, j[4].n_out, j[5].n_out);
++                    }
+                     (void) f4;
+                     // (tp exact) q/k/v: the full GEMV vs its row halves / quarters at the weight offset, 1 and 4
+                     // columns - must be byte-identical for a bit-exact row-slice TP
+@@ -6872,6 +6880,12 @@ bool Glm5Model::fast_layers(int64_t p, bool hop_in, std::string &err) try {
+                     }
+                 }
+             }
++            // (tp) by heads: this card's half of the heads all the way through the recurrence, one swap after it
++            static const bool tp_heads_on = [] { const char* e = maya_env("STRATA_GLM_TP_HEADS"); return e != nullptr && std::atoi(e) != 0; }();
++            GlmTp* const Th = tp_heads_on && g.n_head % 2 == 0 ? glm_tp_on(this) : nullptr;
++            if (Th != nullptr) {
++                if (!glm_tp_mv_halves(Th, j, 3, j + 3, 3, [&](const gf::MvJob* c, int n) { return gf::mv(c, n, s); })) { err = "glm tp: kda projections by heads"; return false; }
++            } else
+             if (GlmTp* T = glm_tp_on(this)) {   // (tp)
+                 if (!glm_tp_mv(T, j, 3, j + 3, 3, s, [&](const gf::MvJob* c, int n) { return gf::mv(c, n, s); })) { err = "glm tp: kda projections"; return false; }
+             } else
+@@ -6897,8 +6911,25 @@ bool Glm5Model::fast_layers(int64_t p, bool hop_in, std::string &err) try {
+             k.n_head = g.n_head;
+             k.head_dim = g.kda_head_dim;
+             k.d_conv = g.d_conv;
++            if (Th != nullptr) {
++                k.hn = g.n_head / 2;
++                k.h0 = Th->rank * k.hn;
++            }
+             gf::kda_prep(k, s);
+             if (F->prof_on) F->mark("kda_prep"); MAYA_SYNC_MARK(F, "kda_prep");
++            if (Th != nullptr) {
++                const size_t h0 = (size_t) k.h0, c0 = h0 * (size_t) g.kda_head_dim;
++                const uint32_t qb = (uint32_t) (g.n_head / 2 * g.kda_head_dim / 32) * 36u;   // this half's q8_1 blocks
++                uint8_t* gq = (uint8_t*) F->gated_q;
++                gf::kda_rec(F->conv[0] + c0, F->conv[1] + c0, F->conv[2] + c0, F->g1 + c0, pbeta + h0,
++                            state_ + kda_S_[(size_t) il] + c0 * (size_t) g.kda_head_dim, F->g2 + c0, Ly.ssm_norm, g.norm_eps, k.hn,
++                            g.kda_head_dim, gq + (size_t) Th->rank * qb, s);
++                GlmTpSeg gs;
++                gs.src = gq + (size_t) Th->rank * qb;
++                gs.dst = gq;
++                gs.half = qb;
++                if (!glm_tp_swap(Th, s, &gs, 1)) { err = "glm tp: gated output swap"; return false; }
++            } else
+             gf::kda_rec(F->conv[0], F->conv[1], F->conv[2], F->g1, pbeta, state_ + kda_S_[(size_t) il], F->g2,
+                         Ly.ssm_norm, g.norm_eps, g.n_head, g.kda_head_dim, F->gated_q, s);
+             if (F->prof_on) F->mark("kda_rec"); MAYA_SYNC_MARK(F, "kda_rec");
+@@ -7113,7 +7144,7 @@ bool Glm5Model::fast_token(int32_t token, std::string &err) try {
+             err = "glm tp peer: " + tpT->peer_err;
+             return false;
+         }
+-        const unsigned to = tpT->errw[0] + tpT->errw[1];
++        const unsigned to = tpT->errw[0] + glm_tp_on(tpT->peer)->errw[0];   // (tp2: the peer has its own counter)
+         if (to != tpT->said_timeouts) {
+             std::fprintf(stderr, "glm tp: %u swap spin timeouts so far (the pair fell out of step)\n", to);
+             tpT->said_timeouts = to;
+@@ -7154,7 +7185,38 @@ bool Glm5Model::fast_token(int32_t token, std::string &err) try {
+         API to ensure synchronization behavior.
+         */
+         maya_kcopy(FB->cs, B->state_, FA->hop_h, hop);
+-        if (!B->fast_layers(p, true, err)) return false;
++        GlmTp* const tpB = glm_tp_on(B);   // (tp2) a later part's peer mirrors the token: the same hop rows, the same layers
++        if (tpB != nullptr && tpB->rank == 0 && tpB->peer != nullptr) {
++            Glm5Model* P = (Glm5Model*) tpB->peer;
++            tpB->th = std::thread([P, B, FA, p, hop, tpB] {
++                dpct::select_device(P->dev_);
++                std::string e;
++                bool ok = P->fast_boundary(e);
++                if (ok) {
++                    P->pos_ = B->pos_;
++                    maya_queue_wait(P->fast_->cs, FA->ev_hop);
++                    maya_kcopy(P->fast_->cs, P->state_, FA->hop_h, hop);
++                    ok = P->fast_layers(p, true, e);
++                    P->fast_->cs->wait();
++                }
++                tpB->peer_ok = ok;
++                tpB->peer_err = e;
++            });
++        }
++        const bool okB = B->fast_layers(p, true, err);
++        if (tpB != nullptr && tpB->th.joinable()) {
++            tpB->th.join();
++            if (!tpB->peer_ok) {
++                err = "glm tp peer: " + tpB->peer_err;
++                return false;
++            }
++            const unsigned to = tpB->errw[0] + glm_tp_on(tpB->peer)->errw[0];
++            if (to != tpB->said_timeouts) {
++                std::fprintf(stderr, "glm tp: part %d: %u swap spin timeouts so far (the pair fell out of step)\n", B->part_, to);
++                tpB->said_timeouts = to;
++            }
++        }
++        if (!okB) return false;
+         tail = B;
+     }
+     FastState* FT = tail->fast_;
+@@ -8628,6 +8690,17 @@ catch (sycl::exception const &exc) {
+   std::exit(1);
+ }
+ 
++// (tp8) every model that holds state: each part, then the partner that mirrors it. A partner's recurrence is its own half
++// of the heads, so it is saved and restored as its own piece.
++static Glm5Model* tp8_partner(Glm5Model* m) {
++    GlmTp* T = glm_tp_on(m);
++    return T != nullptr && T->rank == 0 ? static_cast<Glm5Model*>(T->peer) : nullptr;
++}
++static Glm5Model* tp8_part(Glm5Model* m) {
++    GlmTp* T = glm_tp_on(m);
++    return T != nullptr && T->rank == 1 ? static_cast<Glm5Model*>(T->peer) : m;
++}
++#define GLM_TP8_NEXT(m) (tp8_partner(m) != nullptr ? tp8_partner(m) : tp8_part(m)->split_next_.get())
+ // ---------------------------------------------------------------- conversation reuse
+ // The sequence state that cannot be rebuilt from the position alone is the KDA layers' recurrent state and conv
+ // history (one contiguous run per KDA layer in state_); the DSA caches are append-only, so restoring the position
+@@ -8683,7 +8756,7 @@ catch (sycl::exception const &exc) {
+ 
+ bool Glm5Model::snapshot_save() try {
+     ckpt_join();   // (ckpt_save_snapshot may still be copying the snapshot this overwrites)
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         if (m->fast_ == nullptr) return false;
+         const Glm5Geometry& g = m->g_;
+         const size_t run = (size_t) g.d_inner() * g.kda_head_dim + (size_t) 3 * g.d_inner() * (g.d_conv - 1);
+@@ -8748,9 +8821,9 @@ catch (sycl::exception const &exc) {
+ }
+ 
+ bool Glm5Model::snapshot_restore() {
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m))
+         if (m->fast_ == nullptr || m->snap_pos_ < 0) return false;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         const Glm5Geometry& g = m->g_;
+         const size_t run = (size_t) g.d_inner() * g.kda_head_dim + (size_t) 3 * g.d_inner() * (g.d_conv - 1);
+         /*
+@@ -8820,7 +8893,7 @@ bool Glm5Model::ckpt_save_snapshot(int slot, std::string &err) try {
+         return false;
+     }
+     std::vector<Glm5Model*> ms;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         if (m->fast_ == nullptr || m->snap_pos_ < 0 || m->snap_pos_ != snap_pos_ ||
+             (m->snap_ == nullptr && m->snap_pool_ == nullptr)) {
+             err = "checkpoint: no snapshot to copy";
+@@ -8921,12 +8994,14 @@ bool Glm5Model::ckpt_save(int slot, std::string &err) try {
+         err = "checkpoint: no slot";
+         return false;
+     }
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m))
+         if (m->fast_ == nullptr) {
+             err = "checkpoint: needs the fast path";
+             return false;
+         }
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++        if (Glm5Model* Q = tp8_partner(m); Q != nullptr) Q->pos_ = m->pos_;
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         const Glm5Geometry& g = m->g_;
+         const size_t run = (size_t) g.d_inner() * g.kda_head_dim + (size_t) 3 * g.d_inner() * (g.d_conv - 1);
+         int n_rec = 0;
+@@ -9000,13 +9075,13 @@ catch (sycl::exception const &exc) {
+ 
+ bool Glm5Model::ckpt_restore(int slot, std::string &err) try {
+     ckpt_join();
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m))
+         if (m->fast_ == nullptr || slot < 0 || (int) m->ckpt_pos_.size() <= slot || m->ckpt_pos_[(size_t) slot] < 0 ||
+             m->ckpt_pos_[(size_t) slot] != ckpt_pos_[(size_t) slot]) {
+             err = "checkpoint: slot " + std::to_string(slot) + " holds none";
+             return false;
+         }
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         const Glm5Geometry& g = m->g_;
+         const size_t run = (size_t) g.d_inner() * g.kda_head_dim + (size_t) 3 * g.d_inner() * (g.d_conv - 1);
+         int n_rec = 0;
+@@ -9106,7 +9181,7 @@ std::vector<std::pair<float*, int64_t>> slot_dsa_runs(const Glm5Geometry& g, boo
+ 
+ uint64_t Glm5Model::slot_save(const std::string& path, std::string& err) {
+     std::vector<Glm5Model*> halves;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         if (m->fast_ == nullptr || m->snap_pos_ < 0 || m->snap_pos_ != snap_pos_) {
+             err = "no snapshot to save";
+             return 0;
+@@ -9210,7 +9285,7 @@ bool Glm5Model::slot_load(const std::string& path, int64_t n_pos, std::string& e
+     uint32_t nh = 0;
+     int64_t n = 0;
+     std::vector<Glm5Model*> halves;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) halves.push_back(m);
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) halves.push_back(m);
+     if (!get(&magic, 8) || !get(&nh, 4) || !get(&n, 8) || magic != kSlotMagic || nh != halves.size() || n != n_pos ||
+         n <= 0 || n > max_ctx_) {
+         err = "not a slot of this model";
+@@ -9336,7 +9411,7 @@ bool Glm5Model::slot_load(const std::string& path, int64_t n_pos, std::string& e
+ // and any allocation failure is caught (the caller falls back to the disk path).
+ uint64_t Glm5Model::slot_save(std::vector<uint8_t>& data, std::string& err) {
+     std::vector<Glm5Model*> halves;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) {
+         if (m->fast_ == nullptr || m->snap_pos_ < 0 || m->snap_pos_ != snap_pos_) {
+             err = "no snapshot to save";
+             return 0;
+@@ -9460,7 +9535,7 @@ bool Glm5Model::slot_load(const std::vector<uint8_t>& data, int64_t n_pos, std::
+     uint32_t nh = 0;
+     int64_t n = 0;
+     std::vector<Glm5Model*> halves;
+-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) halves.push_back(m);
++    for (Glm5Model* m = this; m != nullptr; m = GLM_TP8_NEXT(m)) halves.push_back(m);
+     if (!get(&magic, 8) || !get(&nh, 4) || !get(&n, 8) || magic != kSlotMagic || nh != halves.size() || n != n_pos ||
+         n <= 0 || n > max_ctx_) {
+         err = "not a slot of this model";
+diff --git a/src/core/glm_model.dp.cpp b/src/core/glm_model.dp.cpp
+index 2bb60cb..262c630 100755
+--- a/src/core/glm_model.dp.cpp
++++ b/src/core/glm_model.dp.cpp
+@@ -31,6 +31,7 @@
+ #include "strata/kernels/glm_kda.hpp"
+ #include "strata/kernels/router_sigmoid.hpp"
+ #include "strata/kernels/native_mmvq.hpp"
++#include "strata/kernels/glm_q6x.hpp"
+ #include "strata/kernels/iq_kernels.hpp"
+ 
+ #include "strata/core/glm_split_devices.hpp"
+@@ -752,6 +753,14 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
+ 
+ Glm5Model::~Glm5Model() {
+     ckpt_join();
++    win_crew_stop();   // (tp3) the partners' threads end before the partners do
++    // (tp) the peer first: its service thread reads rings and statics that are gone once the process winds down
++    if (GlmTp* T = glm_tp_on(this); T != nullptr && T->rank == 0 && T->peer != nullptr) {
++        if (T->th.joinable()) T->th.join();
++        Glm5Model* pr = static_cast<Glm5Model*>(T->peer);
++        T->peer = nullptr;
++        delete pr;
++    }
+     if (split_next_) split_next_.reset();   // the tail half first (its service thread, its device)
+     /*
+     DPCT1093:21: The "dev_" device may be not the one intended for use. Adjust
+@@ -1017,6 +1026,10 @@ void Glm5Model::reset() try {
+     pos_ = 0;
+     mtp_hx_pos_ = -1;   // (head_x holds no position of the new sequence)
+     dflash_reset();   // a new sequence: the drafter's cached positions belong to the old one
++    if (GlmTp* T = glm_tp_on(this); T != nullptr && T->rank == 0 && T->peer != nullptr) {   // (tp4) the partner forgets the old one too
++        ((Glm5Model*) T->peer)->reset();
++        dpct::select_device(dev_);
++    }
+     if (split_next_) {
+         split_next_->reset();
+         /*
+@@ -1630,6 +1643,21 @@ bool Glm5Model::load_pack_split(const std::string& pack_dir, int64_t max_ctx, co
+         std::vector<std::unique_ptr<Glm5Model>> owned((size_t) n);
+         std::vector<Glm5Model*> parts((size_t) n, this);
+         for (int i = 1; i < n; ++i) owned[(size_t) i].reset(new Glm5Model()), parts[(size_t) i] = owned[(size_t) i].get();
++        std::vector<int> tp_devs((size_t) n, -1);   // (tp2) each part's peer card
++        if (tpv != nullptr && tpv[0] != 0) {
++            const char* c = tpv;
++            for (int i = 0; i < n && c != nullptr; ++i) {
++                tp_devs[(size_t) i] = std::atoi(c);
++                c = std::strchr(c, ',');
++                if (c != nullptr) ++c;
++            }
++        }
++        for (int i = 1; i < n; ++i)
++            if (tp_devs[(size_t) i] >= 0) {
++                GlmTp& Ti = glm_tp_make(parts[(size_t) i]);
++                Ti.rank = 0;
++                Ti.peer_dev = tp_devs[(size_t) i];
++            }
+         SplitLoad sl(n);
+         std::vector<std::string> errs((size_t) n);
+         std::vector<char> ok((size_t) n, 0);
+@@ -1662,20 +1690,24 @@ bool Glm5Model::load_pack_split(const std::string& pack_dir, int64_t max_ctx, co
+                 return false;
+             }
+         for (int i = n - 1; i >= 1; --i) parts[(size_t) i - 1]->split_next_ = std::move(owned[(size_t) i]);
+-        if (tp_dev >= 0) {
++        for (int pi = 0; pi < n; ++pi) {   // (tp2: every part that has a peer)
++            const int tp_dev = tp_devs[(size_t) pi];
++            if (tp_dev < 0) continue;
++            Glm5Model* const own = parts[(size_t) pi];
++            const int pl0 = pi == 0 ? 0 : bounds[(size_t) pi - 1], pl1 = pi + 1 < n ? bounds[(size_t) pi] : 0;
+             Glm5Model* pr = new Glm5Model();   // (tp) the peer: lives as long as the process (test tree)
+             {
+                 GlmTp& T1 = glm_tp_make(pr);
+                 T1.rank = 1;
+-                T1.peer = this;
++                T1.peer = own;
+             }
+             pr->n_parts_ = n;
+-            pr->part_ = 0;
++            pr->part_ = pi;
+             pr->split_devs_ = devs;
+             pr->defer_lane_ = true;
+             pr->profile_path_ = profile_path_;
+             std::string e1;
+-            if (!pr->load_pack(pack_dir, max_ctx, e1, tp_dev, 0, bounds[0])) {
++            if (!pr->load_pack(pack_dir, max_ctx, e1, tp_dev, pl0, pl1)) {
+                 err = "glm tp peer: " + e1;
+                 split_next_.reset();
+                 return false;
+@@ -1685,18 +1717,18 @@ bool Glm5Model::load_pack_split(const std::string& pack_dir, int64_t max_ctx, co
+                 split_next_.reset();
+                 return false;
+             }
+-            GlmTp* T0 = glm_tp_on(this);
++            GlmTp* T0 = glm_tp_on(own);
+             GlmTp* T1 = glm_tp_on(pr);
+-            if (fast_ == nullptr || pr->fast_ == nullptr) {
++            if (own->fast_ == nullptr || pr->fast_ == nullptr) {
+                 err = "glm tp: the pair needs the fast path on both ranks";
+                 return false;
+             }
+             T0->peer = pr;
+             const size_t cap = (size_t) 1 << 20;
+-            sycl::queue* q0 = fast_->cs;
++            sycl::queue* q0 = own->fast_->cs;
+             uint8_t* hb = sycl::malloc_host<uint8_t>(4 * cap, q0->get_context());
+             unsigned* fl = sycl::malloc_host<unsigned>(64, q0->get_context());
+-            uint8_t* h0 = sycl::malloc_device<uint8_t>((size_t) 256 << 10, *fast_->cs);
++            uint8_t* h0 = sycl::malloc_device<uint8_t>((size_t) 256 << 10, *own->fast_->cs);
+             uint8_t* h1 = sycl::malloc_device<uint8_t>((size_t) 256 << 10, *pr->fast_->cs);
+             if (hb == nullptr || fl == nullptr || h0 == nullptr || h1 == nullptr) {
+                 err = "glm tp: the exchange buffers did not allocate";
+@@ -1714,8 +1746,15 @@ bool Glm5Model::load_pack_split(const std::string& pack_dir, int64_t max_ctx, co
+             T1->errw = fl + 49;
+             T0->hqh = h0;
+             T1->hqh = h1;
+-            std::fprintf(stderr, "glm tp: layers [0, %d) by rows on CUDA%d (rank 0, %d tensors halved) + CUDA%d (rank 1, %d "
+-                         "tensors halved); experts halved on both\n", bounds[0], dev_, T0->sliced, tp_dev, T1->sliced);
++            if (const char* dv = maya_env("STRATA_GLM_TP_DIRECT"); dv != nullptr && std::atoi(dv) != 0) {
++                if (!glm_tp_direct_setup(T0, *own->fast_->cs, T1, *pr->fast_->cs, cap)) {
++                    err = "glm tp: the partner's memory does not open";
++                    return false;
++                }
++                std::fprintf(stderr, "glm tp: swaps go straight into the partner's card memory\n");
++            }
++            std::fprintf(stderr, "glm tp: layers [%d, %d) by rows on CUDA%d (rank 0, %d tensors halved) + CUDA%d (rank 1, %d "
++                         "tensors halved); experts halved on both\n", pl0, pl1 > 0 ? pl1 : own->g_.n_layers, own->dev_, T0->sliced, tp_dev, T1->sliced);
+         }
+         if (helper > 0 && parts[(size_t) helper]->head_half_ && !parts[(size_t) n - 1]->head_split_link(parts[(size_t) helper], err)) {
+             split_next_.reset();
+@@ -4506,12 +4545,26 @@ bool strata::core::Glm5Model::load_pack(const std::string &pack_dir,
+             GlmTp* tpm = glm_tp_on(this);
+             const bool tps = tpm != nullptr && glm_tp_sliced(r.name);
+             const size_t tpb = tps ? nbytes / 2 : nbytes;
++            // Q6_K in the matrix units' layout, in the old one's place
++            const uint8_t* emb_src = src;
++            const int64_t q6_out = tps ? ti->shape[1] / 2 : ti->shape[1];   // (tp: this rank's rows alone, packed as a matrix of their own)
++            const bool q6 = strata::kernels::q6x::on() && fast_mode_ && (int) ti->type == 14 && r.name != "token_embd.weight" &&
++                            r.name.find("nextn") == std::string::npos &&
++                            strata::kernels::q6x::packable(ti->shape[0], q6_out) && (!tps || ti->shape[1] % 2 == 0) &&
++                            nbytes == (size_t) (ti->shape[0] / 256 * 210 * ti->shape[1]);
++            if (q6) {
++                raw.resize(tpb);
++                strata::kernels::q6x::repack(src + (tps ? (size_t) tpm->rank * tpb : 0), raw.data(), ti->shape[0], q6_out);
++                src = raw.data();
++                static int said = 0;
++                if (said++ == 0) std::fprintf(stderr, "glm Q6: core weights in the matrix units' layout\n");
++            }
+             if (tps) {
+                 if (ti->shape[1] % 2 != 0 || nbytes % (size_t) ti->shape[1] != 0) {
+                     err = "glm tp: " + r.name + " does not halve by rows";
+                     return false;
+                 }
+-                src += (size_t) tpm->rank * tpb;
++                if (!q6) src += (size_t) tpm->rank * tpb;   // (packed: already the half)
+                 ++tpm->sliced;
+                 tpm->wptr.insert((const void*) ((uint8_t*) w_arena_ + at));
+             }
+@@ -4536,10 +4589,10 @@ bool strata::core::Glm5Model::load_pack(const std::string &pack_dir,
+                       std::string("pack: ") + dpct::get_error_string_dummy(e_);
+                   return false;
+               } }
+-            ws_map_[r.name] = strata::core::WSlot{nullptr, (int) ti->type, (const void*) ((uint8_t*) w_arena_ + at),
++            ws_map_[r.name] = strata::core::WSlot{nullptr, q6 ? strata::kernels::q6x::kType : (int) ti->type, (const void*) ((uint8_t*) w_arena_ + at),
+                                     (int64_t) ti->shape[0], (int64_t) ti->shape[1]};
+             if (r.name == "token_embd.weight") {
+-                pack_emb_src_ = src;
++                pack_emb_src_ = emb_src;
+                 pack_emb_type_ = (int) ti->type;
+             }
+             at += (tpb + 255u) & ~(uint64_t) 255u;
+@@ -5104,7 +5157,34 @@ bool strata::core::Glm5Model::load_pack(const std::string &pack_dir,
+     if (fast_mode_) pack_release_views();   // before fast_setup: its RAM tier sees the embedding's heap copy
+     // a DFlash drafter on the part with the head: its weights and ring before the expert pool is sized
+     dflash_on_ = fast_mode_ && !dflash_path_.empty();
+-    if (!dflash_path_.empty() && l1_ == g_.n_layers) {
++    if (GlmTp* T = glm_tp_on(this); fast_mode_ && T != nullptr && T->rank == 1 && glm_df_ext_dev() == dev_) {   // (tp9) the drafter here
++        Glm5Model* t = static_cast<Glm5Model*>(T->peer);
++        const std::string dpath = t->dflash_path_;
++        while (t->split_next_) t = t->split_next_.get();
++        const auto it = t->ws_map_.find("output.weight");
++        if (!dpath.empty()) {
++            if (it == t->ws_map_.end() || it->second.q == nullptr || (it->second.type != 14 && it->second.type != strata::kernels::q6x::kType)) {
++                err = "glm dflash: MAYA_GLM_DFLASH_DEV copies a Q6_K output head only";
++                return false;
++            }
++            const size_t nb = (size_t) (it->second.n_in / 256 * 210 * it->second.n_out);
++            std::vector<uint8_t> tmp(nb);
++            dpct::select_device(t->dev_);
++            dpct::get_in_order_queue().memcpy(tmp.data(), it->second.q, nb).wait();
++            dpct::select_device(dev_);
++            GlmDfExt& x = glm_df_ext();
++            x.q = sycl::aligned_alloc_device<uint8_t>(256, nb, dpct::get_in_order_queue());
++            if (x.q == nullptr) { err = "glm dflash: the output head's copy did not allocate"; return false; }
++            dpct::get_in_order_queue().memcpy(x.q, tmp.data(), nb).wait();
++            x.type = it->second.type;
++            x.n_in = it->second.n_in;
++            x.n_out = it->second.n_out;
++            if (!dflash_load(dpath, dev_, err)) return false;
++            x.model = this;
++            std::fprintf(stderr, "glm dflash: the drafter on the partner's card CUDA%d, with the output head's copy (%.0f MB)\n", dev_, (double) nb / 1e6);
++        }
++    }
++    if (!dflash_path_.empty() && l1_ == g_.n_layers && glm_df_ext_dev() < 0) {
+         if (!fast_mode_)
+             std::fprintf(stderr, "glm dflash: the draft needs the fast path (MAYA_GLM_SLOW is set) - drafting off\n");
+         else if (!dflash_load(dflash_path_, dev_, err))
+diff --git a/src/core/glm_prefill.dp.cpp b/src/core/glm_prefill.dp.cpp
+index 8b1ab6e..9ec758f 100755
+--- a/src/core/glm_prefill.dp.cpp
++++ b/src/core/glm_prefill.dp.cpp
+@@ -21,6 +21,8 @@
+ #include <dpct/dpct.hpp>
+ #include "maya_compat.hpp"
+ #include "glm_fast_state.hpp"
++#define GLM_TP_KERNELS
++#include "glm_tp.hpp"   // (tp6)
+ 
+ #include "strata/core/exl3_mma_rows.hpp"
+ #include "strata/core/prefill_chunks.hpp"
+@@ -29,6 +31,7 @@
+ #include "strata/kernels/cpu/exl3_cpu.hpp"
+ #include "strata/kernels/cpu/kq_avx512.hpp"
+ #include "strata/kernels/dequant_bf16.hpp"
++#include "strata/kernels/glm_q6x.hpp"
+ #include "strata/kernels/exl3.hpp"
+ #include "strata/kernels/glm_batch.hpp"
+ #include "strata/kernels/iq_kernels.hpp"
+@@ -232,6 +235,27 @@ catch (sycl::exception const &exc) {
+             << ", line:" << __LINE__ << std::endl;
+   std::exit(1);
+ }
++// (tp6) moe_combine_add on this card's half of the output: out rows he wide, ffn rows ldf apart
++static void tp_combine_add(const float* out, int base, int lo, int hi, const int* pos, const float* w, int T, int k, int he, float* ffn,
++                           int ldf, sycl::queue* q) {
++    if (T <= 0 || hi <= lo) return;
++    q->parallel_for(sycl::nd_range<1>((size_t) T * 256, 256), [=](sycl::nd_item<1> it) {
++        const int t = (int) it.get_group(0);
++        int p[16];
++        const int n = k < 16 ? k : 16;
++        for (int j = 0; j < n; ++j) p[j] = pos[t * k + j];
++        for (int e = (int) it.get_local_id(0); e < he; e += 256) {
++            float m = 0.0f;
++            for (int j = 0; j < n; ++j)
++                if (p[j] >= lo && p[j] < hi) m += w[t * k + j] * out[(size_t) (p[j] - base) * he + e];
++            ffn[(size_t) t * ldf + e] += m;
++        }
++    });
++}
++static bool pf_pack1() {   // (tp7)
++    static const bool on = [] { const char* v = getenv("STRATA_GLM_PF_PACK1"); return v != nullptr && std::atoi(v) != 0; }();
++    return on;
++}
+ struct DsaBufs {
+     float *qr_raw, *qr, *kv_raw, *ik_raw, *ig_raw, *iw, *q, *iq, *score, *q_abs, *ctx, *attn;
+     uint16_t *qr16, *attn16;
+@@ -334,7 +358,7 @@ MoeBufs carve_moe(Carve& c, size_t T, size_t sub, const Glm5Geometry& g) {
+     b.Hq = c.take<uint8_t>(h_bytes);
+     // each set's gate/up rows live in its own OUTP rows until the down product, the swiglu over their gate halves
+     b.OUTP = c.take<float>(W * g.n_embd);
+-    b.OUTPc = c.take<float>(W * g.n_embd);
++    b.OUTPc = c.take<float>(glm_tp_prefill() ? (size_t) 64 : W * g.n_embd);   // (tp6: no CPU experts)
+     const size_t ts = std::min(T, sub);   // the shared expert's sub-batch
+     b.sh_g = c.take<float>(ts * FF);
+     b.sh_u = c.take<float>(ts * FF);
+@@ -1115,6 +1139,19 @@ int Glm5Model::prefill_chunk() const { return pf_ ? pf_->T : 0; }
+ 
+ // --prefill as the engine reads it: STRATA_GLM_PREFILL (generate sets it from the config's args), unset = auto;
+ // STRATA_GLM_PREFILL_CHUNK=N (the older knob) is --prefill N
++// (tp10) each partner keeps the word streams of its half of a chunk's words only
++void glm_hc_mean(const float* R, int hc, int E, float* o, int n, dpct::queue_ptr s);
++static bool pf_wsplit(int T) {
++    static const bool on = [] { const char* e = getenv("STRATA_GLM_PF_WSPLIT"); return e != nullptr && std::atoi(e) != 0; }();
++    return on && T >= 32 && T % 4 == 0;
++}
++static int pf_chunk_len_tail(int64_t nn, int tmax, bool split, int64_t floor_chunks) {   // (tp9)
++    static const int tail = [] { const char* e = getenv("STRATA_GLM_PREFILL_TAIL"); return e != nullptr ? std::atoi(e) : 0; }();
++    const int len = strata::core::prefill_chunk_len(nn, tmax, split, floor_chunks);
++    if (!split || tail <= 0 || nn <= tmax || nn <= tail) return len;
++    const int64_t k = (nn - tail + tmax - 1) / tmax, t = ((nn - tail + k - 1) / k + 63) / 64 * 64;
++    return (int) std::min<int64_t>(t, tmax);
++}
+ static std::string prefill_mode() {
+     if (const char* c = getenv("STRATA_GLM_PREFILL_CHUNK"); c != nullptr && c[0]) return c;
+     if (const char* v = getenv("STRATA_GLM_PREFILL"); v != nullptr && v[0]) return v;
+@@ -1214,6 +1251,7 @@ static constexpr size_t kPfWorkspace = (size_t) 16 << 20;   // cuBLAS
+ bool Glm5Model::prefill_setup(std::string &err) try {
+     (void) err;
+     if (getenv("STRATA_GLM_NO_PREFILL") != nullptr) return true;
++    if (glm_tp_on(this) != nullptr && !glm_tp_prefill()) return true;   // (tp6) half the weights: only the pair can read
+     if (prefill_mode() != "auto" && std::atoll(prefill_mode().c_str()) <= 0) {
+         std::fprintf(stderr, "glm prefill: --prefill %s: the prompt runs token by token\n", prefill_mode().c_str());
+         return true;
+@@ -1228,7 +1266,7 @@ bool Glm5Model::prefill_setup(std::string &err) try {
+     size_t gstride = 0;
+     std::string why;
+     const auto deq_ok = [&](const WSlot& w, const char* nm, int il) {
+-        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 &&
++        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 && w.type != strata::kernels::q6x::kType &&
+                                !strata::kernels::dequant_bf16_supported(w.type)))
+             why += "blk." + std::to_string(il) + "." + nm + " (type " + std::to_string(w.type) + ") ";
+     };
+@@ -2494,6 +2532,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         const bool x3w = w.type == strata::kernels::exl3::kTypeEXL3;
+         int rows = (int) std::max<int64_t>(1, std::min<int64_t>(N, S->w16_elems / Kd));
+         if (x3w) rows = std::max(128, rows / 128 * 128);
++        const bool q6w = w.type == strata::kernels::q6x::kType;
++        if (q6w) rows = std::max(16, rows / 16 * 16);
+         for (int r0 = 0; r0 < N; r0 += rows) {
+             const int n = std::min(rows, N - r0);
+             if (w.type == gf::kTypeBF16)
+@@ -2501,6 +2541,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+             else if (x3w)
+                 strata::kernels::exl3::reconstruct_rows(
+                     strata::kernels::exl3::view(*(const strata::kernels::exl3::Mat*) w.q, r0, n), S->w16, false, s);
++            else if (q6w)
++                strata::kernels::q6x::dequant_f16(w.q, N, r0, n, Kd, S->w16, *s);
+             else
+                 strata::kernels::dequant_f16(w.type, w.q, r0, n, Kd, S->w16, s);
+ #if defined(STRATA_USE_HIP)
+@@ -2525,9 +2567,80 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+             blas_ck(st, "gemm f16");
+         }
+     };
++    // (tp6) this card's half of a prompt
++    GlmTpBig* const Tb = glm_tp_big(this);
++    GlmTp* const Tp = Tb != nullptr ? &Tb->t : nullptr;
++    if (glm_tp_on(this) != nullptr && Tp == nullptr) { err = "glm tp: a prompt without the pair's swap memory"; return false; }
++    bool tp_bad = false;
++    // rows of 2 * half bytes: this card's half from src into its place in dst, the partner's beside it
++    const auto tp_swap = [&](const char* m0, const char* m1, const void* src, size_t src_stride, void* dst, size_t half, int count) {
++        S->mark(m0, s);
++        GlmTpSeg sg;
++        sg.src = (const uint8_t*) src;
++        sg.dst = (uint8_t*) dst;
++        sg.half = (uint32_t) half;
++        sg.count = (uint32_t) count;
++        sg.src_stride = (uint32_t) src_stride;
++        sg.dst_stride = (uint32_t) (2 * half);
++        if (!glm_tp_swap(Tp, s, &sg, 1)) tp_bad = true;
++        S->mark(m1, s);
++    };
++    // (tp10) this card's words: [ws_o, ws_o + ws_n); a block's output goes to the card that holds the word
++    const bool ws = Tp != nullptr && mtp_il_ < 0 && pf_wsplit(T);
++    const int ws_n = ws ? T / 2 : T, ws_o = ws ? Tp->rank * ws_n : 0;
++    const auto word_swap = [&](const char* m0, const char* m1, float* Y) {
++        S->mark(m0, s);
++        const int he = E / 2;
++        GlmTpSeg sg;
++        sg.src = (const uint8_t*) (Y + (size_t) (1 - Tp->rank) * ws_n * E + (size_t) Tp->rank * he);
++        sg.dst = (uint8_t*) (Y + (size_t) ws_o * E);
++        sg.half = (uint32_t) he * 4;
++        sg.count = (uint32_t) ws_n;
++        sg.src_stride = sg.dst_stride = (uint32_t) E * 4;
++        if (!glm_tp_swap(Tp, s, &sg, 1, true)) tp_bad = true;
++        S->mark(m1, s);
++    };
++    // a sliced product: whole rows on both cards after it
++    const auto out_rows = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int tn) {
++        if (Tp == nullptr) { hgemm_q(w, N, Kd, X16, ldx, Y, N, tn, 0.0f); return; }
++        const int h = N / 2;
++        hgemm_q(w, h, Kd, X16, ldx, Y + (size_t) Tp->rank * h, N, tn, 0.0f);
++        if (ws) return;   // (tp10: word_swap after the last sub-batch)
++        tp_swap("rows_math", "SWAP_rows", Y + (size_t) Tp->rank * h, (size_t) N * 4, Y, (size_t) h * 4, tn);
++    };
+     // the mHC read half for the whole chunk: (write half of the previous block,) mix dots, gates, x / x16
+     const auto hc_read = [&](const float* block_out, const uint16_t* fn, const float* scale, const float* base,
+                              const float* norm) {
++        if (ws) {   // (tp10) this card's words, then the inputs of the partner's words (16-bit, the same on both cards)
++            const size_t o = (size_t) ws_o;
++            float* const R = S->R + o * 4 * E;
++            gb::hc_update(block_out != nullptr ? block_out + o * E : nullptr, R, S->post + o * 4, S->comb + o * 16, S->ss + o, ws_n, E, s);
++            sgemm_bf16(fn, 24, 4 * E, R, 4 * E, S->mix + o * 24, 24, ws_n, 1.0f);
++            gb::HcFinishArgs h;
++            h.mix = S->mix + o * 24;
++            h.ss = S->ss + o;
++            h.R = R;
++            h.w_scale = scale;
++            h.w_base = base;
++            h.norm_w = norm;
++            h.norm_eps = g.norm_eps;
++            h.hc_eps = g.hc_eps;
++            h.iters = g.sinkhorn_iters;
++            h.n_embd = E;
++            h.T = ws_n;
++            h.pre = S->pre + o * 4;
++            h.post = S->post + o * 4;
++            h.comb = S->comb + o * 16;
++            h.x = S->x + o * E;
++            h.x16 = S->x16 + o * E;
++            gb::hc_finish(h, s);
++            const size_t hb = (size_t) ws_n * E * 2;
++            tp_swap("hc", "SWAP_x", S->x16 + o * E, 0, S->x16, hb, 1);
++            const sycl::half* const xh = (const sycl::half*) S->x16;
++            float* const xf = S->x;
++            s->parallel_for(sycl::range<1>((size_t) T * E), [=](sycl::id<1> i) { xf[i] = (float) xh[i]; });
++            return;
++        }
+         gb::hc_update(block_out, S->R, S->post, S->comb, S->ss, T, E, s);
+         sgemm_bf16(fn, 24, 4 * E, S->R, 4 * E, S->mix, 24, T, 1.0f);
+         gb::HcFinishArgs h;
+@@ -3042,6 +3155,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         S->mark("hc", s);
+         // S->R: the layer's input rows - the DFlash drafter's features when it reads this layer (the stream means go
+         // out through S->mixer, which this layer's mixer writes only after)
++        if (ws) {   // (tp10) the means by halves, whole on both; the part itself hands them on
++            const Glm5Model* const own = Tp->rank == 0 ? this : static_cast<const Glm5Model*>(glm_tp_on(this)->peer);
++            if (own->cap_d_ != nullptr && il < (int) own->cap_k_.size() && own->cap_k_[(size_t) il] >= 0 && p0 + T > own->cap_floor_) {
++                glm_hc_mean(S->R + (size_t) ws_o * 4 * E, g.hc, E, S->mixer + (size_t) ws_o * E, ws_n, s);
++                tp_swap("hc", "SWAP_cap", S->mixer + (size_t) ws_o * E, 0, S->mixer, (size_t) ws_n * E * 4, 1);
++                if (Tp->rank == 0) dflash_capture(il, nullptr, T, p0, S->mixer, T, s);
++            }
++        } else
+         dflash_capture(il, S->R, T, p0, S->mixer, T, s);
+         dump_row("attn_norm-" + std::to_string(il), S->x, E);
+         // KV streaming: the layer's cache before the chunk, from its host copy into the staging copy (whole pages: a
+@@ -3083,6 +3204,34 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+             if (Ly.recr) {
+                 Carve c{S->uni};
+                 KdaBufs B = carve_kda(c, (size_t) tn, g);
++                if (Tp != nullptr) {   // (tp6) by heads
++                    const int hn = g.n_head / 2, h0 = Tp->rank * hn, DH = hn * HD;
++                    const size_t c0 = (size_t) h0 * HD;
++                    hgemm_q(Ly.q, DH, E, x16, E, B.proj[0], DH, tn, 0.0f);
++                    hgemm_q(Ly.k, DH, E, x16, E, B.proj[1], DH, tn, 0.0f);
++                    hgemm_q(Ly.v, DH, E, x16, E, B.proj[2], DH, tn, 0.0f);
++                    sgemm_bf16(Ly.f_a, HD, E, xs, E, B.fa, HD, tn, 1.0f);
++                    sgemm_bf16(Ly.g_a, HD, E, xs, E, B.ga, HD, tn, 1.0f);
++                    sgemm_bf16(Ly.beta + (size_t) h0 * E, hn, E, xs, E, B.beta, hn, tn, 1.0f);
++                    const float* pr[3] = {B.proj[0], B.proj[1], B.proj[2]};
++                    const float* cw[3] = {Ly.conv[0] + c0 * g.d_conv, Ly.conv[1] + c0 * g.d_conv, Ly.conv[2] + c0 * g.d_conv};
++                    float* cv[3] = {B.conv[0], B.conv[1], B.conv[2]};
++                    float* cst = state_ + kda_conv_[(size_t) il] + c0 * (size_t) (g.d_conv - 1);
++                    gb::kda_conv_part(pr, cw, cst, cv, tn, DH, g.d_conv, s, DI);
++                    gb::kda_conv_state_part(pr, cst, tn, DH, g.d_conv, s, DI);
++                    sgemm_bf16(Ly.f_b + c0 * HD, DH, HD, B.fa, HD, B.g1, DH, tn, 1.0f);
++                    sgemm_bf16(Ly.g_b + c0 * HD, DH, HD, B.ga, HD, B.g2, DH, tn, 1.0f);
++                    S->mark("kda_proj", s);
++                    gb::kda_rec_split(B.conv[0], B.conv[1], B.conv[2], B.g1, Ly.dt_bias + c0, Ly.ssm_a + h0, g.kda_lb, B.beta,
++                                      state_ + kda_S_[(size_t) il] + c0 * HD, B.g2, Ly.ssm_norm, g.norm_eps, hn, tn, B.out16, s, 4);
++                    S->mark("kda_rec", s);
++                    if (!skip_output) {
++                        tp_swap("kda_rec", "SWAP_kda", B.out16, (size_t) DH * 2, B.conv[0], (size_t) DH * 2, tn);
++                        out_rows(Ly.out, E, DI, (const uint16_t*) B.conv[0], DI, mixer, tn);
++                    }
++                    if (tp_bad) { err = "glm tp: a prompt's swap (kda)"; return false; }
++                    continue;
++                }
+                 hgemm_q(Ly.q, DI, E, x16, E, B.proj[0], DI, tn, 0.0f);
+                 hgemm_q(Ly.k, DI, E, x16, E, B.proj[1], DI, tn, 0.0f);
+                 hgemm_q(Ly.v, DI, E, x16, E, B.proj[2], DI, tn, 0.0f);
+@@ -3170,11 +3319,16 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                 DsaBufs B = carve_dsa(c, (size_t) tn, g, S->max_pools);
+                 const int pt = (int) (p0 + t0);
+                 const float prescale = 1.0f / std::sqrt((float) (g.idx_key * g.idx_heads));
+-                hgemm_q(Ly.q_a, g.q_lora, E, x16, E, B.qr_raw, g.q_lora, tn, 0.0f);
++                static const bool aw_env = [] { const char* v = getenv("STRATA_GLM_PF_AWORDS"); return v != nullptr && std::atoi(v) != 0; }();
++                const bool aw = aw_env && Tp != nullptr && tn >= 32 && tn % 4 == 0;   // (tp11)
++                const int an = aw ? tn / 2 : tn, ao = aw ? Tp->rank * an : 0;
++                const size_t aq = (size_t) ao * g.q_lora;
++                if (aw) s->memset(B.qr_raw, 0, (size_t) tn * g.q_lora * sizeof(float));   // (the partner's words: no queries here)
++                hgemm_q(Ly.q_a, g.q_lora, E, x16 + (size_t) ao * E, E, B.qr_raw + aq, g.q_lora, an, 0.0f);
+                 hgemm_q(Ly.kv_a, g.kv_lora, E, x16, E, B.kv_raw, g.kv_lora, tn, 0.0f);
+                 sgemm_bf16(Ly.idx_k, g.idx_key, E, xs, E, B.ik_raw, g.idx_key, tn, 1.0f);
+                 sgemm_bf16(Ly.idx_gate, g.idx_key, E, xs, E, B.ig_raw, g.idx_key, tn, 1.0f);
+-                sgemm_bf16(Ly.idx_proj, g.idx_heads, E, xs, E, B.iw, g.idx_heads, tn, prescale);
++                sgemm_bf16(Ly.idx_proj, g.idx_heads, E, xs + (size_t) ao * E, E, B.iw, g.idx_heads, an, prescale);
+                 gb::DsaPrepArgs d;
+                 d.qr_raw = B.qr_raw;
+                 d.q_a_norm = Ly.q_a_norm;
+@@ -3211,21 +3365,64 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                     gb::dsa_pool(state_ + dsa_ik_[(size_t) il], state_ + dsa_ig_[(size_t) il], Ly.ape,
+                                  state_ + dsa_pool_[(size_t) il], g.idx_key, kp, pool_lo, pool_hi - pool_lo + 1, s,
+                                  ik_ring_);
+-                hgemm_q(Ly.q_b, g.n_head * g.qk_nope, g.q_lora, B.qr16, g.q_lora, B.q, g.n_head * g.qk_nope, tn, 0.0f);
++                hgemm_q(Ly.q_b, g.n_head * g.qk_nope, g.q_lora, B.qr16 + aq, g.q_lora, B.q, g.n_head * g.qk_nope, an, 0.0f);
+                 if (Ly.idx_q_b_x.q != nullptr)   // an EXL3 pack quantizes it
+-                    hgemm_q(Ly.idx_q_b_x, g.idx_heads * g.idx_key, g.q_lora, B.qr16, g.q_lora, B.iq,
+-                            g.idx_heads * g.idx_key, tn, 0.0f);
++                    hgemm_q(Ly.idx_q_b_x, g.idx_heads * g.idx_key, g.q_lora, B.qr16 + aq, g.q_lora, B.iq,
++                            g.idx_heads * g.idx_key, an, 0.0f);
+                 else
+-                    sgemm_bf16(Ly.idx_q_b, g.idx_heads * g.idx_key, g.q_lora, B.qr, g.q_lora, B.iq,
+-                               g.idx_heads * g.idx_key, tn, 1.0f);
++                    sgemm_bf16(Ly.idx_q_b, g.idx_heads * g.idx_key, g.q_lora, B.qr + aq, g.q_lora, B.iq,
++                               g.idx_heads * g.idx_key, an, 1.0f);
+                 S->mark("dsa_proj", s);
+-                const int max_vis = (pt + tn) / kp;
++                const int max_vis = (pt + ao + an) / kp;
+                 if (max_vis > g.top_pools_max())
+-                    gb::dsa_score(B.iq, state_ + dsa_pool_[(size_t) il], B.iw, g.idx_key, g.idx_heads, pt, kp, tn,
++                    gb::dsa_score(B.iq, state_ + dsa_pool_[(size_t) il], B.iw, g.idx_key, g.idx_heads, pt + ao, kp, an,
+                                   max_vis, B.score, B.score_ld, s);
+-                gb::dsa_select(B.score, B.score_ld, pt, kp, g.top_pools_max(), g.idx_select_tail, tn, g.n_sel_max(),
++                gb::dsa_select(B.score, B.score_ld, pt + ao, kp, g.top_pools_max(), g.idx_select_tail, an, g.n_sel_max(),
+                                B.cells, B.n_sel, s);
+                 S->mark("dsa_index", s);
++                static const bool tp_attn = [] { const char* v = getenv("STRATA_GLM_TP_ATTN"); return v == nullptr || std::atoi(v) != 0; }();
++                if (aw) {   // (tp11) every head of this card's words, then the partner's words (one 16-bit swap, as by heads)
++                    const int nh = g.n_head;
++                    gb::bf16_to_f32(Ly.k_b, S->w32, (int64_t) nh * g.kv_lora * g.qk_nope, s);
++                    blas_ck(DPCT_CHECK_ERROR(maya_gemm_heads((S->blas)->get_queue(), oneapi::mkl::transpose::trans, oneapi::mkl::transpose::nontrans,
++                                                             g.kv_lora, an, g.qk_nope, one, S->w32, g.qk_nope, (long long) g.kv_lora * g.qk_nope,
++                                                             B.q, nh * g.qk_nope, g.qk_nope, zero, B.q_abs, nh * g.kv_lora, g.kv_lora, nh)), "q_abs words");
++                    S->mark("dsa_qabs", s);
++                    gb::mla_attn(B.q_abs, lat, B.cells, B.n_sel, g.n_sel_max(), nh, g.kv_lora, 1.0f / std::sqrt((float) g.qk_nope), an, B.ctx, s, lat_q8_);
++                    S->mark("dsa_attn", s);
++                    if (skip_output) continue;
++                    gb::bf16_to_f32(Ly.v_b, S->w32, (int64_t) nh * g.v_head * g.kv_lora, s);
++                    blas_ck(DPCT_CHECK_ERROR(maya_gemm_heads((S->blas)->get_queue(), oneapi::mkl::transpose::trans, oneapi::mkl::transpose::nontrans,
++                                                             g.v_head, an, g.kv_lora, one, S->w32, g.kv_lora, (long long) g.v_head * g.kv_lora,
++                                                             B.ctx, nh * g.kv_lora, g.kv_lora, zero, B.attn, nh * g.v_head, g.v_head, nh)), "mla out words");
++                    gb::f32_to_f16(B.attn, B.attn16, (int64_t) an * nh * g.v_head, s);
++                    tp_swap("dsa_v", "SWAP_dsa", B.attn16, 0, B.q_abs, (size_t) an * nh * g.v_head * 2, 1);
++                    out_rows(Ly.out, E, nh * g.v_head, (const uint16_t*) B.q_abs, nh * g.v_head, mixer, tn);
++                    if (tp_bad) { err = "glm tp: a prompt's swap (dsa words)"; return false; }
++                    continue;
++                }
++                if (Tp != nullptr && tp_attn && g.n_head % 32 == 0) {   // (tp7) this card's half of the heads, one 16-bit swap
++                    const int hn = g.n_head / 2, h0 = Tp->rank * hn;
++                    gb::bf16_to_f32(Ly.k_b + (size_t) h0 * g.kv_lora * g.qk_nope, S->w32, (int64_t) hn * g.kv_lora * g.qk_nope, s);
++                    blas_ck(DPCT_CHECK_ERROR(maya_gemm_heads((S->blas)->get_queue(), oneapi::mkl::transpose::trans, oneapi::mkl::transpose::nontrans,
++                                                             g.kv_lora, tn, g.qk_nope, one, S->w32, g.qk_nope, (long long) g.kv_lora * g.qk_nope,
++                                                             B.q + (size_t) h0 * g.qk_nope, g.n_head * g.qk_nope, g.qk_nope, zero, B.q_abs,
++                                                             hn * g.kv_lora, g.kv_lora, hn)), "q_abs half");
++                    S->mark("dsa_qabs", s);
++                    gb::mla_attn(B.q_abs, lat, B.cells, B.n_sel, g.n_sel_max(), hn, g.kv_lora, 1.0f / std::sqrt((float) g.qk_nope), tn, B.ctx, s, lat_q8_);
++                    S->mark("dsa_attn", s);
++                    if (skip_output) continue;
++                    gb::bf16_to_f32(Ly.v_b + (size_t) h0 * g.v_head * g.kv_lora, S->w32, (int64_t) hn * g.v_head * g.kv_lora, s);
++                    blas_ck(DPCT_CHECK_ERROR(maya_gemm_heads((S->blas)->get_queue(), oneapi::mkl::transpose::trans, oneapi::mkl::transpose::nontrans,
++                                                             g.v_head, tn, g.kv_lora, one, S->w32, g.kv_lora, (long long) g.v_head * g.kv_lora,
++                                                             B.ctx, hn * g.kv_lora, g.kv_lora, zero, B.attn, hn * g.v_head, g.v_head, hn)), "mla out half");
++                    gb::f32_to_f16(B.attn, B.attn16, (int64_t) tn * hn * g.v_head, s);
++                    const size_t hb2 = (size_t) hn * g.v_head * 2;
++                    tp_swap("dsa_v", "SWAP_dsa", B.attn16, hb2, B.q_abs, hb2, tn);
++                    out_rows(Ly.out, E, g.n_head * g.v_head, (const uint16_t*) B.q_abs, g.n_head * g.v_head, mixer, tn);
++                    if (tp_bad) { err = "glm tp: a prompt's swap (dsa)"; return false; }
++                    continue;
++                }
+                 // q_abs[t][h] = wk_b[h] (kv_lora x qk_nope) . q[t][h]
+ #if defined(STRATA_USE_HIP)
+                 // FP16 products; q is packed per head into B.attn's space and the context into B.q_abs's (both idle there)
+@@ -3302,7 +3499,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                 }
+                 gb::f32_to_f16(B.attn, B.attn16, (int64_t) tn * g.n_head * g.v_head, s);
+                 if (!skip_output)
+-                    hgemm_q(Ly.out, E, g.n_head * g.v_head, B.attn16, g.n_head * g.v_head, mixer, E, tn, 0.0f);
++                    out_rows(Ly.out, E, g.n_head * g.v_head, B.attn16, g.n_head * g.v_head, mixer, tn);
+                 if (t0 + tn == T) {
+                     const std::string Ls = std::to_string(il);
+                     dump_row("dsa_qr-" + Ls, B.qr, g.q_lora, tn - 1);
+@@ -3321,6 +3518,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         }
+         if (kv_host != nullptr && !kv_prefetch(kv_dsa_from(il + 1))) return false;   // (the stage is read: the next one's)
+ 
++        if (ws) word_swap("rows_math", "SWAP_rows", S->mixer);
++        if (tp_bad) { err = "glm tp: a prompt's swap (mixer)"; return false; }
+         S->mark(Ly.recr ? "kda" : "dsa", s);
+         if (skip_output) continue;   // every KDA/DSA cache update above still ran; these output rows feed nothing
+         dump_row("mixer-" + std::to_string(il), S->mixer, E);
+@@ -3378,11 +3577,22 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                 Carve c{S->uni};
+                 DenseBufs B = carve_dense(c, (size_t) tn, g);
+                 const uint16_t* x16 = S->x16 + (size_t) t0 * E;
++                if (Tp != nullptr) {   // (tp6)
++                    const int fh = g.n_ff_dense / 2;
++                    hgemm_q(Ly.ffn_gate, fh, E, x16, E, B.dg, fh, tn, 0.0f);
++                    hgemm_q(Ly.ffn_up, fh, E, x16, E, B.du, fh, tn, 0.0f);
++                    gb::swiglu_f16(B.dg, B.du, B.dh16, (int64_t) tn * fh, g.swiglu_shexp, s);
++                    tp_swap("dense_math", "SWAP_dense", B.dh16, (size_t) fh * 2, B.dg, (size_t) fh * 2, tn);
++                    out_rows(Ly.ffn_down, E, g.n_ff_dense, (const uint16_t*) B.dg, g.n_ff_dense, S->ffn + (size_t) t0 * E, tn);
++                    if (tp_bad) { err = "glm tp: a prompt's swap (dense)"; return false; }
++                    continue;
++                }
+                 hgemm_q(Ly.ffn_gate, g.n_ff_dense, E, x16, E, B.dg, g.n_ff_dense, tn, 0.0f);
+                 hgemm_q(Ly.ffn_up, g.n_ff_dense, E, x16, E, B.du, g.n_ff_dense, tn, 0.0f);
+                 gb::swiglu_f16(B.dg, B.du, B.dh16, (int64_t) tn * g.n_ff_dense, g.swiglu_shexp, s);
+                 hgemm_q(Ly.ffn_down, E, g.n_ff_dense, B.dh16, g.n_ff_dense, S->ffn + (size_t) t0 * E, E, tn, 0.0f);
+             }
++            if (ws) word_swap("rows_math", "SWAP_rows", S->ffn);
+             S->mark("dense_ffn", s);
+             dump_row("ffn_out-" + std::to_string(il), S->ffn, E);
+             continue;
+@@ -3395,14 +3605,38 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         for (int t0 = 0, shs = S->sh_sub(); t0 < T; t0 += shs) {
+             const int tn = std::min(shs, T - t0);
+             const uint16_t* x16 = S->x16 + (size_t) t0 * E;
++            if (Tp != nullptr) {   // (tp6) its half of the output stays here: the experts' half is added to it, then one swap
++                const int fh = FF / 2, he = E / 2;
++                hgemm_q(Ly.sh_gate, fh, E, x16, E, M.sh_g, fh, tn, 0.0f);
++                hgemm_q(Ly.sh_up, fh, E, x16, E, M.sh_u, fh, tn, 0.0f);
++                gb::swiglu_f16(M.sh_g, M.sh_u, M.sh16, (int64_t) tn * fh, g.swiglu_shexp, s);
++                tp_swap("shexp_gu", "SWAP_sh", M.sh16, (size_t) fh * 2, M.sh_g, (size_t) fh * 2, tn);
++                hgemm_q(Ly.sh_down, he, FF, (const uint16_t*) M.sh_g, FF, S->ffn + (size_t) t0 * E + (size_t) Tp->rank * he, E, tn, 0.0f);
++                continue;
++            }
+             hgemm_q(Ly.sh_gate, FF, E, x16, E, M.sh_g, FF, tn, 0.0f);
+             hgemm_q(Ly.sh_up, FF, E, x16, E, M.sh_u, FF, tn, 0.0f);
+             gb::swiglu_f16(M.sh_g, M.sh_u, M.sh16, (int64_t) tn * FF, g.swiglu_shexp, s);
+             hgemm_q(Ly.sh_down, E, FF, M.sh16, FF, S->ffn + (size_t) t0 * E, E, tn, 0.0f);
+         }
+         S->mark("shexp", s);
++        if (ws) {   // (tp10) its words' routes, then the partner's
++            const size_t o = (size_t) ws_o * K;
++            sgemm_bf16(Ly.router, NE, E, S->x + (size_t) ws_o * E, E, M.logits, NE, ws_n, 1.0f);
++            gb::route(M.logits, Ly.router_bias, NE, K, g.w_scale, g.norm_w != 0, ws_n, M.ids + o, M.rw + o, s);
++            S->mark("route", s);
++            GlmTpSeg sg[2];
++            sg[0].src = (const uint8_t*) (M.ids + o);
++            sg[0].dst = (uint8_t*) M.ids;
++            sg[1].src = (const uint8_t*) (M.rw + o);
++            sg[1].dst = (uint8_t*) M.rw;
++            sg[0].half = sg[1].half = (uint32_t) ws_n * K * 4;
++            if (!glm_tp_swap(Tp, s, sg, 2)) tp_bad = true;
++            S->mark("SWAP_route", s);
++        } else {
+         sgemm_bf16(Ly.router, NE, E, S->x, E, M.logits, NE, T, 1.0f);
+         gb::route(M.logits, Ly.router_bias, NE, K, g.w_scale, g.norm_w != 0, T, M.ids, M.rw, s);
++        }
+         gb::expert_count(M.ids, T * K, NE, M.counts, M.rank, s);
+         gb::copy_i32(M.counts, S->h_counts, NE, s);   // (not a copy: the engine may be busy with x, x_down)
+         if (calc_on) {   // the routes for the other part, the same way (landed by the sync below)
+@@ -3481,7 +3715,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         }();
+         const auto lt_ok = [](int t) { return t == 16 || t == 18 || t == 19; };
+         static const int light_layer = getenv("STRATA_GLM_PREFILL_LIGHT_LAYER") ? std::atoi(getenv("STRATA_GLM_PREFILL_LIGHT_LAYER")) : -1;
+-        const int light_rows = lt_ok(Ly.gu_type) && lt_ok(Ly.d_type) && (light_layer < 0 || il == light_layer) ? light_env : 0;
++        const int light_rows = Tp == nullptr && lt_ok(Ly.gu_type) && lt_ok(Ly.d_type) && (light_layer < 0 || il == light_layer) ? light_env : 0;
+         int n_light = 0, rows_mmq = 0;
+         int b_pre = -1, rows_pre = 0, max_pre = 0;   // the prestaged set: its bounds, rows and largest expert
+         const int pre_n = S->pre_layer == il ? (int) S->pre_e.size() : 0;
+@@ -3687,6 +3921,15 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+             rows += S->h_counts[cx.e];
+         }
+         const int calc_nrows = rows - calc_r0;
++        if (Tp != nullptr) {   // (tp6) every expert here, and its rows in the partner's order
++            if (!staged.empty() || !cpu_set.empty() || !calc_set.empty() || rows_pre > 0) {
++                err = "glm tp: layer " + std::to_string(il) + " has experts outside card memory";
++                return false;
++            }
++            unsigned long long h = 1469598103934665603ull;
++            for (int e = 0; e < NE; ++e) h = (h ^ (unsigned long long) (S->h_counts[e] != 0 ? S->h_base[e] + 1 : 0)) * 1099511628211ull;
++            Tb->sig[il & 127] = h;
++        }
+         if (rows != T * K) {
+             err = "glm prefill: layer " + std::to_string(il) + " planned " + std::to_string(rows) + " of " +
+                   std::to_string(T * K) + " routed rows";
+@@ -3951,7 +4194,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         const int W = moe_window_rows((size_t) T, g);
+         int wb = 0, w_lo = 0, w_hi = 0;
+         const auto flush = [&]() {
+-            if (w_hi > w_lo) gb::moe_combine_add(M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E, S->ffn, s);
++            if (Tp != nullptr) tp_combine_add(M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E / 2, S->ffn + (size_t) Tp->rank * (E / 2), E, s);
++            else if (w_hi > w_lo) gb::moe_combine_add(M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E, S->ffn, s);
+             w_lo = w_hi = 0;
+         };
+         const auto place = [&](int a, int n) {   // -> the OUTP row of sorted row a
+@@ -4024,6 +4268,50 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                         continue;
+                     }
+ #endif
++                    if (Tp != nullptr) {   // (tp6) OUTP: W rows of this card's half of the output, then the set's gate / up halves
++                        const int hf = nff / 2, he = E / 2;
++                        float* GH = M.OUTP + (size_t) W * he;
++                        const bool p1s = pf_pack1();
++                        if (!p1s) mmq::quantize(S->x, M.row_tok + r0 + a, M.Xq, Ly.gu_type, E, E, nrows, s);
++                        mmq::Product p1;
++                        p1.w = wbase + (size_t) i0 * stride;
++                        p1.type = Ly.gu_type;
++                        p1.w_rows = nff;
++                        p1.w_cols = E;
++                        p1.expert_bytes = stride;
++                        p1.n = i1 - i0;
++                        p1.xq = M.Xq;
++                        if (p1s) { p1.xq = (const uint8_t*) S->x; p1.src_ids = M.row_tok + r0 + a; p1.src_ld = E; }
++                        p1.bounds = d_bounds + i0;
++                        p1.hbounds = hb + i0;
++                        p1.ids = S->iota;
++                        p1.total_rows = nrows;
++                        p1.max_rows = max_rows;
++                        p1.dst = GH - (size_t) a * nff;
++                        p1.ld_dst = nff;
++                        S->mq->run(p1, s);
++                        if (p1s) {
++                            gb::swiglu_rows_h16(GH, M.Xq, nrows, hf, g.swiglu_exp, s, hf);
++                            tp_swap("moe_gate_up", "SWAP_h", M.Xq, (size_t) hf * 2, M.Hq, (size_t) hf * 2, nrows);
++                        } else {
++                            gb::swiglu_rows(GH, GH, nrows, hf, g.swiglu_exp, s, nff);
++                            tp_swap("moe_gate_up", "SWAP_h", GH, (size_t) nff * 4, M.Hq, (size_t) hf * 4, nrows);
++                        }
++                        mmq::Product p2 = p1;
++                        p2.w = wbase + (size_t) i0 * stride + Ly.down_off;
++                        p2.type = Ly.d_type;
++                        p2.w_rows = he;
++                        p2.w_cols = nff;
++                        p2.xq = M.Hq;
++                        p2.src_ids = nullptr;
++                        p2.src_ld = 0;
++                        if (p1s) { p2.src_h = M.Hq; p2.src_ld = nff; }
++                        p2.dst = M.OUTP + ((ptrdiff_t) o - (ptrdiff_t) a) * he;
++                        p2.ld_dst = he;
++                        S->mq->run(p2, s);
++                        i0 = i1;
++                        continue;
++                    }
+                     float* GU = M.OUTP + (size_t) o * E;   // 2 * n_ff == n_embd: the set's own OUTP rows hold its gate/up
+                     if (wmma && !wmma_fell_back) {
+                         // the FP16 tensor-core products: the part's rows gathered from S->x into Xq (the q8_1 sizing
+@@ -4052,7 +4340,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                             }
+                         }
+                     }
+-                    mmq::quantize(S->x, M.row_tok + r0 + a, M.Xq, Ly.gu_type, E, E, nrows, s);
++                    const bool one = pf_pack1();   // (tp7)
++                    if (!one) mmq::quantize(S->x, M.row_tok + r0 + a, M.Xq, Ly.gu_type, E, E, nrows, s);
+                     mmq::Product gu;
+                     gu.w = wbase + (size_t) i0 * stride;
+                     gu.type = Ly.gu_type;
+@@ -4068,13 +4357,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                     gu.max_rows = max_rows;
+                     gu.dst = GU - (size_t) a * (2 * nff);
+                     gu.ld_dst = 2 * nff;
++                    if (one) { gu.xq = (const uint8_t*) S->x; gu.src_ids = M.row_tok + r0 + a; gu.src_ld = E; }
+                     if (glu) {
+                         S->mq->run_glu(gu, g.swiglu_exp, s);   // (h in each row's first n_ff floats, as below)
+                     } else {
+                         S->mq->run(gu, s);
+                         gb::swiglu_rows(GU, GU, nrows, nff, g.swiglu_exp, s, 2 * nff);   // (in place: no T x K x n_ff buffer)
+                     }
+-                    mmq::quantize(GU, nullptr, M.Hq, Ly.d_type, nff, 2 * nff, nrows, s);
++                    if (!one) mmq::quantize(GU, nullptr, M.Hq, Ly.d_type, nff, 2 * nff, nrows, s);
+                     mmq::Product dn;
+                     dn.w = wbase + (size_t) i0 * stride + Ly.down_off;
+                     dn.type = Ly.d_type;
+@@ -4090,6 +4380,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+                     dn.max_rows = max_rows;
+                     dn.dst = M.OUTP + (size_t) (o - a) * E;
+                     dn.ld_dst = E;
++                    if (one) { dn.xq = (const uint8_t*) GU; dn.src_ld = 2 * nff; }   // (packed before the product writes there)
+                     S->mq->run(dn, s);
+                 }
+                 i0 = i1;
+@@ -4769,6 +5060,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+         flush();
+         if (cpu_nrows > 0)
+             gb::moe_combine_add(M.OUTPc, cpu_r0, cpu_r0, cpu_r0 + cpu_nrows, M.pos, M.rw, T, K, E, S->ffn, s);
++        if (Tp != nullptr) {   // (tp6) each card's half of the sum
++            const size_t hb4 = (size_t) (E / 2) * 4;
++            if (ws) word_swap("moe_add", "SWAP_ffn", S->ffn);
++            else tp_swap("moe_add", "SWAP_ffn", S->ffn + (size_t) Tp->rank * (E / 2), 2 * hb4, S->ffn, hb4, T);
++            if (tp_bad) { err = "glm tp: a prompt's swap (experts)"; return false; }
++        }
+         S->mark("combine", s);
+         if (calc_run) {
+             s->ext_oneapi_submit_barrier({*S->ev_cpart});
+@@ -4874,7 +5171,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string &err,
+     }
+     // the last layer's write half: R = post x ffn + comb . R
+     if (!tail_skip) {
+-        gb::hc_update(S->ffn, S->R, S->post, S->comb, nullptr, T, E, s);
++        gb::hc_update(S->ffn + (size_t) ws_o * E, S->R + (size_t) ws_o * 4 * E, S->post + (size_t) ws_o * 4, S->comb + (size_t) ws_o * 16, nullptr, ws_n, E, s);
+         S->mark("hc", s);
+     }
+     // ---- the NextN block's caches for these positions (the half that carries it): position p reads h_p and the
+@@ -5161,7 +5458,7 @@ int Glm5Model::prefill_chunk_for(int64_t nn) const {   // (prefill's own choice
+         if (m->pf_ == nullptr) return 0;
+         Tmax = std::min(Tmax, m->pf_->T);
+     }
+-    return strata::core::prefill_chunk_len(nn, Tmax, split_next_ != nullptr, prefill_floor(nn, 1));
++    return pf_chunk_len_tail(nn, Tmax, split_next_ != nullptr, prefill_floor(nn, 1));
+ }
+ 
+ // The fewest chunks a split cuts a call of nn tokens into: the call's own floor (prefill_min_chunks, none under 256
+@@ -5193,6 +5490,11 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
+     int64_t min_n = split_next_ == nullptr && n_parts_ <= 1 ? 8 : 32;
+     if (const char* mn = getenv("STRATA_GLM_PREFILL_MIN")) min_n = std::max<int64_t>(1, std::atoll(mn));
+     if ((int64_t) tokens.size() < min_n) return false;
++    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())   // (tp6)
++        if (glm_tp_on(m) != nullptr) {
++            auto* Q = static_cast<Glm5Model*>(glm_tp_pf_peer(m));
++            if (Q == nullptr || Q->pf_ == nullptr || Q->fast_ == nullptr) return false;
++        }
+     // the chunk for this prompt: no bigger than it needs (rounded up to 64), so it borrows only that much; a prompt
+     // longer than the largest chunk is cut into EQUAL chunks (the parts of a split pipeline chunks)
+     int Tmax = pf_->T;
+@@ -5203,7 +5505,7 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
+     // A split: equal chunks, prefill_floor of them at least (prefill_min_chunks, STRATA_GLM_PREFILL_MIN_CHUNKS)
+     const int Trun_max = prefill_force_chunk > 0
+                           ? std::min(Tmax, prefill_force_chunk)
+-                          : strata::core::prefill_chunk_len(nn, Tmax, split_next_ != nullptr,
++                          : pf_chunk_len_tail(nn, Tmax, split_next_ != nullptr,
+                                                             prefill_floor(nn, prefill_min_chunks));
+     bool ok = true;
+     progress_at("the prompt: lending the expert pool's tail");   // (the serve watchdog's stages, issue #40)
+@@ -5220,6 +5522,10 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
+             */
+             dpct::select_device(m->dev_);
+             if (!m->prefill_carve(Trun, pos_ + nn)) laid_out = false;
++            if (auto* Q = static_cast<Glm5Model*>(glm_tp_pf_peer(m)); Q != nullptr) {   // (tp6)
++                dpct::select_device(Q->dev_);
++                if (!Q->prefill_carve(Trun, pos_ + nn)) laid_out = false;
++            }
+         }
+         if (laid_out) break;
+         if (Trun <= kMinPrefillChunk) {
+@@ -5239,6 +5545,10 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
+             */
+             dpct::select_device(m->dev_);
+             if (!m->prefill_lend(err)) { ok = false; break; }
++            if (auto* Q = static_cast<Glm5Model*>(glm_tp_pf_peer(m)); Q != nullptr) {   // (tp6)
++                dpct::select_device(Q->dev_);
++                if (!Q->prefill_lend(err)) { ok = false; break; }
++            }
+         }
+     }
+     // STRATA_GLM_STALL_TEST=<s> (a test of the serve watchdog): every batched prompt stops here for s seconds
+@@ -5269,6 +5579,14 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
+     for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
+         m->cap_floor_ = 0;
+         std::string return_err;
++        if (auto* Q = static_cast<Glm5Model*>(glm_tp_pf_peer(m)); Q != nullptr) {   // (tp6)
++            dpct::select_device(Q->dev_);
++            if (!Q->prefill_return(return_err)) {
++                if (ok) err = return_err;
++                ok = false;
++            }
++            dpct::select_device(m->dev_);
++        }
+         if (!m->prefill_return(return_err)) {
+             if (ok) err = return_err;
+             ok = false;
+@@ -5591,6 +5909,53 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+     const size_t row_b = ggml_row_size((ggml_type) pack_emb_type_, E);
+     int Tc = pf_->T_bound;
+     for (Glm5Model* m = split_next_.get(); m != nullptr; m = m->split_next_.get()) Tc = std::min(Tc, m->pf_->T_bound);
++    // (tp6) the partners: the pair's swap memory for a chunk's largest swap, once
++    const auto tpq = [](Glm5Model* m) { return static_cast<Glm5Model*>(glm_tp_pf_peer(m)); };
++    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++        if (Glm5Model* Q = tpq(m); Q != nullptr) {
++            Tc = std::min(Tc, Q->pf_->T_bound);
++            if (glm_tp_on(m)->pv_on) { err = "glm tp: a prompt while the window's private queues are on"; return false; }
++            if (!m->fast_->complete || !Q->fast_->complete) {   // (tp8)
++                err = "glm tp: CUDA" + std::to_string(m->fast_->complete ? Q->dev_ : m->dev_) + " does not hold every expert of its layers - another --layer-split";
++                return false;
++            }
++            GlmTpBig &A = glm_tp_big_make(m), &B = glm_tp_big_make(Q);
++            if (A.t.rank < 0) {
++                m->fast_->cs->wait();
++                Q->fast_->cs->wait();
++                const size_t cap = ((size_t) std::max({m->pf_->T, Q->pf_->T, Tc}) * g.n_exp_used * (g.n_ff_exp / 2) * 4 + 65535) & ~(size_t) 65535;
++                if (!glm_tp_direct_setup(&A.t, *m->fast_->cs, &B.t, *Q->fast_->cs, cap)) { err = "glm tp: the prompt's swap memory"; return false; }
++                A.t.rank = 0;
++                B.t.rank = 1;
++                std::fprintf(stderr, "glm tp: CUDA%d + CUDA%d read prompts by halves (%.0f MB a card for the swaps)\n", m->dev_, Q->dev_, 2.0 * (double) cap / 1e6);
++            }
++        }
++    const auto half = [&](Glm5Model* m, int64_t p0, int T, std::string& e, const int32_t* ids, const float* const* img) -> bool {
++        Glm5Model* Q = tpq(m);
++        if (Q == nullptr) return m->prefill_half(p0, T, e, ids, img);
++        Q->pos_ = p0;
++        Q->pf_->chunk_i = m->pf_->chunk_i;
++        Q->pf_->chunk_n = m->pf_->chunk_n;
++        std::string e1;
++        bool ok1 = false;
++        std::thread th([&] {
++            dpct::select_device(Q->dev_);
++            try {
++                ok1 = Q->prefill_half(p0, T, e1, nullptr, nullptr);
++            } catch (const std::exception& x) { e1 = x.what(); }
++        });
++        bool ok0 = false;
++        try {
++            ok0 = m->prefill_half(p0, T, e, ids, img);
++        } catch (const std::exception& x) { e = x.what(); }
++        th.join();
++        if (ok0 && !ok1) e = "glm tp: the partner: " + e1;
++        if (!ok0 || !ok1) return false;
++        const GlmTpBig &A = glm_tp_big_make(m), &B = glm_tp_big_make(Q);
++        for (int il = m->l0_; il < m->l1_; ++il)
++            if (A.sig[il & 127] != B.sig[il & 127]) { e = "glm tp: layer " + std::to_string(il) + ": the partners order their experts differently"; return false; }
++        return true;
++    };
+     const int64_t pos_start = pos_;
+     const int nc = (int) ((n + Tc - 1) / Tc);
+     const auto chunk_len = [&](int c) { return (int) std::min<int64_t>(Tc, n - (int64_t) c * Tc); };
+@@ -5615,6 +5980,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+         const int64_t i = (int64_t) c * Tc;
+         if (!glmfast::cuda_ok(DPCT_CHECK_ERROR(fast_->cs->wait()),
+                               "glm prompt embedding", err)) return false;
++        if (Glm5Model* Q = tpq(this); Q != nullptr) Q->fast_->cs->wait();   // (tp6: it reads emb_h too)
+         for (int t = 0; t < T; ++t) {
+             tt->to_float(pack_emb_src_ + (size_t) tokens[(size_t) (i + t)] * row_b, S->emb_h + (size_t) t * E, E);
+             if (const float* img = image_row(pos_start + i + t))   // an image's row in place of its <|image|> token
+@@ -5629,6 +5995,10 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+         */
+         fast_->cs->memcpy(S->x, S->emb_h, (size_t)T * E * sizeof(float));
+         gb::embed_rows(S->x, S->R, T, E, fast_->cs);
++        if (Glm5Model* Q = tpq(this); Q != nullptr) {   // (tp6)
++            Q->fast_->cs->memcpy(Q->pf_->x, S->emb_h, (size_t) T * E * sizeof(float));
++            gb::embed_rows(Q->pf_->x, Q->pf_->R, T, E, Q->fast_->cs);
++        }
+         return true;
+     };
+     std::vector<Glm5Model*> parts;
+@@ -5748,7 +6118,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+             turn(this);
+             pf_->chunk_i = c + 1;
+             pf_->chunk_n = nc;
+-            if (!prefill_half(p0, T, err, nx0.empty() ? nullptr : nx0.data(), im0.empty() ? nullptr : im0.data()))
++            if (!half(this, p0, T, err, nx0.empty() ? nullptr : nx0.data(), im0.empty() ? nullptr : im0.data()))
+                 return false;
+             Glm5Model* prev = this;
+             for (Glm5Model* m = split_next_.get(); m != nullptr; m = m->split_next_.get()) {
+@@ -5782,6 +6152,11 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+                 the type of operand memory, so you may need to call wait() on
+                 event return by memcpy API to ensure synchronization behavior.
+                 */
++                if (Glm5Model* Q = tpq(prev); Q != nullptr && prev->mtp_il_ < 0 && pf_wsplit(T)) {   // (tp10)
++                    maya_kcopy(prev->fast_->cs, SP->hop_h, SP->R, hop / 2);
++                    maya_kcopy(Q->fast_->cs, SP->hop_h + hop / 8, Q->pf_->R + hop / 8, hop / 2);
++                    Q->fast_->cs->wait();
++                } else
+                 maya_kcopy(prev->fast_->cs, SP->hop_h, SP->R, hop);
+                 dpct::sync_barrier(SP->ev_hop, prev->fast_->cs);
+                 /*
+@@ -5800,6 +6175,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+                 event return by memcpy API to ensure synchronization behavior.
+                 */
+                 maya_kcopy(m->fast_->cs, m->pf_->R, SP->hop_h, hop);
++                if (Glm5Model* Q = tpq(m); Q != nullptr) maya_kcopy(Q->fast_->cs, Q->pf_->R, SP->hop_h, hop);   // (tp6)
+                 if (m->pf_->stages && m->pf_->sev_h1 != nullptr)
+                     dpct::sync_barrier(m->pf_->sev_h1, m->fast_->cs);
+                 m->pos_ = p0;
+@@ -5810,7 +6186,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+                 turn(m);
+                 m->pf_->chunk_i = c + 1;
+                 m->pf_->chunk_n = nc;
+-                if (!m->prefill_half(p0, T, err, nx.empty() ? nullptr : nx.data(), im.empty() ? nullptr : im.data()))
++                if (!half(m, p0, T, err, nx.empty() ? nullptr : nx.data(), im.empty() ? nullptr : im.data()))
+                     return false;
+                 prev = m;
+             }
+@@ -5856,6 +6232,13 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+             type of operand memory, so you may need to call wait() on event
+             return by memcpy API to ensure synchronization behavior.
+             */
++            if (Glm5Model* Q = tpq(m); Q != nullptr && m->mtp_il_ < 0 && pf_wsplit(T)) {   // (tp10)
++                const size_t hf = (size_t) (T / 2) * 4 * E;
++                float* const to = m->pf_->hop_h + (size_t) (c & 1) * slot;
++                maya_kcopy(m->fast_->cs, to, m->pf_->R, hf * sizeof(float));
++                maya_kcopy(Q->fast_->cs, to + hf, Q->pf_->R + hf, hf * sizeof(float));
++                Q->fast_->cs->wait();
++            } else
+             maya_kcopy(m->fast_->cs, m->pf_->hop_h + (size_t)(c & 1) * slot,
+                                  m->pf_->R, (size_t)T * 4 * E * sizeof(float));
+             std::string e;
+@@ -5909,6 +6292,10 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+                     maya_kcopy(m->fast_->cs, 
+                         m->pf_->R, up->pf_->hop_h + (size_t)(c & 1) * slot,
+                         (size_t)T * 4 * E * sizeof(float));
++                    if (Glm5Model* Q = tpq(m); Q != nullptr) {   // (tp6)
++                        maya_kcopy(Q->fast_->cs, Q->pf_->R, up->pf_->hop_h + (size_t) (c & 1) * slot, (size_t) T * 4 * E * sizeof(float));
++                        Q->fast_->cs->wait();
++                    }
+                     if (m->pf_->stages && m->pf_->sev_h1 != nullptr)
+                         dpct::sync_barrier(m->pf_->sev_h1, m->fast_->cs);
+                     std::string e2;
+@@ -5929,7 +6316,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+                     if (m->mtp_il_ >= 0) next_of(c, nx, im);
+                     m->pf_->chunk_i = c + 1;
+                     m->pf_->chunk_n = nc;
+-                    if (!m->prefill_half(p0, T, e2, nx.empty() ? nullptr : nx.data(), im.empty() ? nullptr : im.data())) {
++                    if (!half(m, p0, T, e2, nx.empty() ? nullptr : nx.data(), im.empty() ? nullptr : im.data())) {
+                         fail(e2.empty() ? "glm prefill: part " + std::to_string(k) + " failed" : e2);
+                         return;
+                     }
+@@ -5976,7 +6363,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+             std::string e1;
+             pf_->chunk_i = c + 1;
+             pf_->chunk_n = nc;
+-            if (!prefill_half(p0, T, e1)) {
++            if (!half(this, p0, T, e1, nullptr, nullptr)) {
+                 fail(e1.empty() ? "glm prefill: the head half failed" : e1);
+                 break;
+             }
+@@ -6038,6 +6425,13 @@ bool Glm5Model::prefill_run(const std::vector<int32_t> &tokens,
+             return false;
+         }
+     }
++    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())   // (tp6)
++        if (Glm5Model* Q = tpq(m); Q != nullptr) {
++            Q->fast_->cs->wait();
++            Q->pos_ = pos_;
++            const unsigned to = glm_tp_big_make(m).t.errw[0] + glm_tp_big_make(Q).t.errw[0];
++            if (to > 0) { err = "glm tp: a prompt's swap timed out (" + std::to_string(to) + ")"; return false; }
++        }
+     if (gb::launch_errors() > 0 || strata::kernels::glmf::launch_errors() > 0) {
+         err = "glm prefill: " + std::to_string(gb::launch_errors() + strata::kernels::glmf::launch_errors()) +
+               " kernel launch(es) failed (see stderr)";
+diff --git a/src/core/glm_tp.hpp b/src/core/glm_tp.hpp
+index 2b52526..e63d8dc 100755
+--- a/src/core/glm_tp.hpp
++++ b/src/core/glm_tp.hpp
+@@ -11,9 +11,14 @@
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <climits>
++#include <algorithm>
+ #include <unordered_set>
+ #include <unordered_map>
+ #include <vector>
++#include <sycl/sycl.hpp>
++#include <level_zero/ze_api.h>
++#include <sycl/ext/oneapi/backend/level_zero.hpp>
+ 
+ struct GlmTp {
+     void* peer = nullptr;          // the other rank's Glm5Model
+@@ -23,6 +28,15 @@ struct GlmTp {
+     unsigned* flags = nullptr;     // host USM [rank * 16]
+     unsigned* errw = nullptr;      // host USM: spin timeouts
+     size_t cap = 0;
++    // (direct) card memory: what the partner writes here, and the partner's as this card sees it: data [2 parity][cap], flag
++    uint8_t *rx = nullptr, *rxp = nullptr;
++    unsigned *rf = nullptr, *rfp = nullptr;
++    uint8_t *sh_rx = nullptr, *sh_rxp = nullptr, *pv_rx = nullptr, *pv_rxp = nullptr;   // (tp4) the pair's memory for the shared / private queues
++    unsigned *sh_rf = nullptr, *sh_rfp = nullptr, *pv_rf = nullptr, *pv_rfp = nullptr, *sh_er = nullptr, *pv_er = nullptr;
++    bool pv_on = false;
++    std::mutex gm;                 // (tp5) (rank 0's) which layers of each window slot are queued, and where both partners stop
++    int g_next[64][2] = {};
++    int g_stop[64] = {};
+     unsigned seq = 0;              // this rank's swaps so far (both ranks run the same sequence)
+     uint8_t* hqh = nullptr;        // device: this rank's half of the routed experts' h (q8_1), packed
+     std::vector<size_t> gu_full, dn_full;   // a layer's full expert role bytes (the shard offsets)
+@@ -72,7 +86,146 @@ inline bool glm_tp_sliced(const std::string& name) {
+     return false;
+ }
+ 
++// (direct) the partner's buffer, opened on this card
++template <class T> inline T* glm_tp_open(sycl::queue& owner, T* p, sycl::queue& user) {
++    constexpr auto be = sycl::backend::ext_oneapi_level_zero;
++    ze_ipc_mem_handle_t h{};
++    void *r = nullptr, *base = nullptr;
++    size_t span = 0;
++    const auto oc = sycl::get_native<be>(owner.get_context());
++    if (zeMemGetAddressRange(oc, p, &base, &span) != ZE_RESULT_SUCCESS || base == nullptr) return nullptr;
++    if (zeMemGetIpcHandle(oc, base, &h) != ZE_RESULT_SUCCESS) return nullptr;
++    if (zeMemOpenIpcHandle(sycl::get_native<be>(user.get_context()), sycl::get_native<be>(user.get_device()), h, 0, &r) != ZE_RESULT_SUCCESS) return nullptr;
++    return reinterpret_cast<T*>((char*) r + ((char*) p - (char*) base));
++}
++inline bool glm_tp_direct_setup(GlmTp* A, sycl::queue& qa, GlmTp* B, sycl::queue& qb, size_t cap) {
++    GlmTp* T[2] = {A, B};
++    sycl::queue* q[2] = {&qa, &qb};
++    for (int i = 0; i < 2; ++i) {
++        T[i]->rx = sycl::aligned_alloc_device<uint8_t>(65536, 2 * cap, *q[i]);
++        T[i]->rf = sycl::aligned_alloc_device<unsigned>(65536, 16384, *q[i]);
++        T[i]->errw = sycl::malloc_host<unsigned>(16, *q[i]);
++        if (!T[i]->rx || !T[i]->rf || !T[i]->errw) return false;
++        T[i]->errw[0] = 0;
++        T[i]->errw[8] = 0;   // (tp5) the last swap this card has been through
++        q[i]->memset(T[i]->rx, 0, 2 * cap);
++        q[i]->memset(T[i]->rf, 0, 65536).wait();
++        T[i]->cap = cap;
++        T[i]->seq = 0;
++    }
++    for (int i = 0; i < 2; ++i) {
++        T[i]->rxp = glm_tp_open(*q[1 - i], T[1 - i]->rx, *q[i]);
++        T[i]->rfp = glm_tp_open(*q[1 - i], T[1 - i]->rf, *q[i]);
++        if (!T[i]->rxp || !T[i]->rfp) return false;
++    }
++    return true;
++}
++
++// (tp5) a window slot starts: nothing of it queued, nobody stops
++inline void glm_tp_slot(GlmTp* T0, int sl) {
++    std::lock_guard<std::mutex> lk(T0->gm);
++    T0->g_next[sl][0] = T0->g_next[sl][1] = 0;
++    T0->g_stop[sl] = INT_MAX;
++}
++// (tp5) before layer il of window token t (slot sl) is queued on this rank: false = the guess is wrong, stop here
++inline bool glm_tp_gate(GlmTp* T, int sl, int il, const volatile int* from, int t) {
++    static const int lim = [] { const char* e = std::getenv("STRATA_GLM_TP_AHEAD"); return e ? std::atoi(e) : 0; }();
++    if (lim <= 0 || t <= 0 || from == nullptr || T->rxp == nullptr) return true;
++    GlmTp* S = T->rank == 0 ? T : glm_tp_on(T->peer);
++    const volatile unsigned* pg = T->errw + 8;
++    while (*from > t && (int) (T->seq - *pg) > lim) std::this_thread::yield();
++    std::lock_guard<std::mutex> lk(S->gm);
++    if (*from <= t && S->g_stop[sl] == INT_MAX) S->g_stop[sl] = std::max(il, S->g_next[sl][1 - T->rank]);
++    if (il >= S->g_stop[sl]) return false;
++    S->g_next[sl][T->rank] = il + 1;
++    return true;
++}
++// (tp4) the pair's swaps through memory opened for the queues given (idle ones), or back. The seq runs on: a flag that was
++// not in use holds an older one
++inline bool glm_tp_private(GlmTp* A, sycl::queue& qa, GlmTp* B, sycl::queue& qb, bool on) {
++    if (A->rxp == nullptr || A->pv_on == on) return A->rxp != nullptr;
++    GlmTp* T[2] = {A, B};
++    if (on && A->pv_rx == nullptr) {
++        GlmTp a, b;
++        if (!glm_tp_direct_setup(&a, qa, &b, qb, A->cap)) return false;
++        GlmTp* N[2] = {&a, &b};
++        for (int i = 0; i < 2; ++i) {
++            T[i]->sh_rx = T[i]->rx; T[i]->sh_rxp = T[i]->rxp; T[i]->sh_rf = T[i]->rf; T[i]->sh_rfp = T[i]->rfp; T[i]->sh_er = T[i]->errw;
++            T[i]->pv_rx = N[i]->rx; T[i]->pv_rxp = N[i]->rxp; T[i]->pv_rf = N[i]->rf; T[i]->pv_rfp = N[i]->rfp; T[i]->pv_er = N[i]->errw;
++        }
++    }
++    for (GlmTp* t : T) {
++        t->rx = on ? t->pv_rx : t->sh_rx;
++        t->rxp = on ? t->pv_rxp : t->sh_rxp;
++        t->rf = on ? t->pv_rf : t->sh_rf;
++        t->rfp = on ? t->pv_rfp : t->sh_rfp;
++        t->errw = on ? t->pv_er : t->sh_er;
++        t->pv_on = on;
++        t->errw[8] = t->seq;   // (tp5: the queues are idle)
++    }
++    return true;
++}
++
++// (tp9) STRATA_GLM_DFLASH_DEV: the drafter on a partner's card; the output head's copy there
++struct GlmDfExt {
++    void* model = nullptr;   // the partner that holds the drafter
++    void* q = nullptr;       // the head's rows on its card
++    int type = 0;
++    int64_t n_in = 0, n_out = 0;
++};
++inline GlmDfExt& glm_df_ext() {
++    static GlmDfExt x;
++    return x;
++}
++inline int glm_df_ext_dev() {
++    static const int d = [] {
++        const char* e = std::getenv("STRATA_GLM_DFLASH_DEV");
++        const char* p = std::getenv("STRATA_GLM_TP_PEER");
++        return e != nullptr && e[0] != 0 && p != nullptr && p[0] != 0 ? std::atoi(e) : -1;
++    }();
++    return d;
++}
++// (tp6) prompts by halves
++inline bool glm_tp_prefill() {
++    static const bool on = [] {
++        const char* e = std::getenv("STRATA_GLM_TP_PREFILL");
++        const char* h = std::getenv("STRATA_GLM_TP_HEADS");
++        const char* d = std::getenv("STRATA_GLM_TP_DIRECT");
++        const char* s = std::getenv("STRATA_GLM_TP_SWAP");
++        return e != nullptr && std::atoi(e) != 0 && h != nullptr && std::atoi(h) != 0 && d != nullptr && std::atoi(d) != 0 &&
++               s != nullptr && std::atoi(s) == 2;
++    }();
++    return on;
++}
++struct GlmTpBig {
++    GlmTp t;                              // its own memory, flags and count of swaps
++    unsigned long long sig[128] = {};     // each layer's order of expert rows, compared by the pair
++};
++inline GlmTpBig& glm_tp_big_make(const void* model) {
++    static std::unordered_map<const void*, GlmTpBig> m;
++    std::lock_guard<std::mutex> lk(glm_tp_mu());
++    return m[model];
++}
++inline GlmTpBig* glm_tp_big(const void* model) {
++    if (!glm_tp_prefill() || glm_tp_on(model) == nullptr) return nullptr;
++    GlmTpBig& b = glm_tp_big_make(model);
++    return b.t.rank < 0 ? nullptr : &b;
++}
++// rank 0's partner for a prompt, or null
++inline void* glm_tp_pf_peer(const void* model) {
++    if (!glm_tp_prefill()) return nullptr;
++    GlmTp* T = glm_tp_on(model);
++    return T != nullptr && T->rank == 0 ? T->peer : nullptr;
++}
+ #ifdef GLM_TP_KERNELS
++namespace glm_tpu {   // past the caches: another card writes these lines
++namespace xe = sycl::ext::oneapi::experimental;
++namespace xi = sycl::ext::intel::experimental;
++using rd = decltype(xe::properties(xi::read_hint<xi::cache_control<xi::cache_mode::uncached, xe::cache_level::L1, xe::cache_level::L3>>));
++using wr = decltype(xe::properties(xi::write_hint<xi::cache_control<xi::cache_mode::uncached, xe::cache_level::L1, xe::cache_level::L3>>));
++template <class T> inline T load(const T* p) { xe::annotated_ptr<T, rd> u(const_cast<T*>(p)); return u[0]; }
++template <class T> inline void store(T* p, T v) { xe::annotated_ptr<T, wr> u(p); u[0] = v; }
++}   // namespace glm_tpu
+ // one swap's pieces: rank r's own half of piece c is read from src + c * src_stride (half bytes) and lands at
+ // dst + c * dst_stride + r * half; the peer's half lands at dst + c * dst_stride + (1 - r) * half
+ struct GlmTpSeg {
+@@ -84,10 +237,12 @@ struct GlmTpSegs {
+     GlmTpSeg s[4];
+     uint32_t pk[4];   // each piece's offset in the packed host row (words)
+     int n = 0;
++    uint32_t send = 0;   // (tp10) 1: what goes out is not wanted here (words for the partner)
+ };
+-inline bool glm_tp_swap(GlmTp* T, sycl::queue* q, const GlmTpSeg* segs, int n) {
++inline bool glm_tp_swap(GlmTp* T, sycl::queue* q, const GlmTpSeg* segs, int n, bool send = false) {
+     GlmTpSegs S;
+     S.n = n;
++    S.send = send ? 1u : 0u;
+     size_t words = 0;
+     for (int i = 0; i < n; ++i) {
+         S.s[i] = segs[i];
+@@ -98,6 +253,117 @@ inline bool glm_tp_swap(GlmTp* T, sycl::queue* q, const GlmTpSeg* segs, int n) {
+     if (words * 4 > T->cap) return false;
+     const unsigned seq = ++T->seq;
+     const int r = T->rank, par = (int) (seq & 1u);
++    static const int ceil_ = [] { const char* e = std::getenv("STRATA_GLM_TP_CEIL"); return e ? std::atoi(e) : 0; }();
++    if (ceil_ == 2) return true;
++    static const bool quick = [] { const char* e = std::getenv("STRATA_GLM_TP_SWAP"); return e != nullptr && std::atoi(e) == 2; }();
++    bool fits = quick && T->rxp != nullptr && ceil_ == 0;
++    for (int i = 0; i < n; ++i) fits = fits && segs[i].half % 16 == 0;
++    if (fits) {
++        const int N = (int) (words / 4);   // (in 16-byte steps)
++        const unsigned G = (unsigned) (N + 255) / 256;
++        for (int i = n; i < 4; ++i) { S.s[i] = S.s[n - 1]; S.pk[i] = 0x7fffffffu; }
++        for (int i = 0; i < n; ++i) S.pk[i] /= 4;
++        auto* tx = reinterpret_cast<sycl::uint4*>(T->rxp + (size_t) par * T->cap);
++        const auto* rx = reinterpret_cast<const sycl::uint4*>(T->rx + (size_t) par * T->cap);
++        unsigned *fp = T->rfp, *fl = T->rf, *done = T->rf + 8192, *er = T->errw;
++        const auto at = [S](uint32_t i, const uint8_t*& src, uint8_t*& dst, uint32_t& half) {   // packed step i: its piece's row and place
++            const uint8_t* s0 = nullptr; uint8_t* d0 = nullptr; uint32_t h = 16, b0 = 0, ss = 0, ds = 0;
++#pragma unroll
++            for (int k = 0; k < 4; ++k)
++                if (i >= S.pk[k]) { s0 = S.s[k].src; d0 = S.s[k].dst; h = S.s[k].half; b0 = S.pk[k]; ss = S.s[k].src_stride; ds = S.s[k].dst_stride; }
++            const uint32_t o = i - b0, h16 = h / 16, c = o / h16, w = o - c * h16;
++            src = s0 + (size_t) c * ss + (size_t) w * 16;
++            dst = d0 + (size_t) c * ds + (size_t) w * 16;
++            half = h;
++        };
++        q->parallel_for(sycl::nd_range<1>((size_t) G * 256, 256), [=](sycl::nd_item<1> it) {
++            const uint32_t i = (uint32_t) it.get_global_id(0);
++            if (i < (uint32_t) N) {
++                const uint8_t* sp; uint8_t* dp; uint32_t h;
++                at(i, sp, dp, h);
++                dp += (size_t) r * h;
++                const sycl::uint4 v = *reinterpret_cast<const sycl::uint4*>(sp);
++                tx[i] = v;
++                if (S.send == 0 && (const void*) sp != (const void*) dp) *reinterpret_cast<sycl::uint4*>(dp) = v;
++            }
++            sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
++            sycl::group_barrier(it.get_group(), sycl::memory_scope::system);
++            using rmw = sycl::atomic_ref<unsigned, sycl::memory_order::acq_rel, sycl::memory_scope::system>;
++            if (it.get_local_id(0) == 0 && rmw(*done).fetch_add(1u) == G - 1) {   // the last group: all of it is written
++                *done = 0;
++                sycl::atomic_fence(sycl::memory_order::acq_rel, sycl::memory_scope::system);
++                glm_tpu::store(fp, seq);
++                sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
++            }
++        });
++        q->single_task([=] {
++            unsigned k = 0;
++            for (; k < (1u << 27); ++k) {
++                sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
++                if ((int) (glm_tpu::load(fl) - seq) >= 0) break;
++            }
++            if (k == (1u << 27)) *(volatile unsigned*) er = *(volatile unsigned*) er + 1u;
++            *(volatile unsigned*) (er + 8) = seq;   // (tp5)
++            sycl::atomic_fence(sycl::memory_order::acq_rel, sycl::memory_scope::system);
++        });
++        q->parallel_for(sycl::nd_range<1>((size_t) G * 256, 256), [=](sycl::nd_item<1> it) {
++            const uint32_t i = (uint32_t) it.get_global_id(0);
++            if (i >= (uint32_t) N) return;
++            const uint8_t* sp; uint8_t* dp; uint32_t h;
++            at(i, sp, dp, h);
++            *reinterpret_cast<sycl::uint4*>(dp + (size_t) (1 - r) * h) = rx[i];
++        });
++        return true;
++    }
++    if (T->rxp != nullptr) {
++        const unsigned spins = ceil_ == 1 ? 1u : (1u << 27);
++        uint32_t* tx = (uint32_t*) (T->rxp + (size_t) par * T->cap);
++        const uint32_t* rx = (const uint32_t*) (T->rx + (size_t) par * T->cap);
++        unsigned *fp = T->rfp, *fl = T->rf, *er = T->errw;
++        q->parallel_for(sycl::nd_range<1>(1024, 1024), [=](sycl::nd_item<1> it) {
++            const uint32_t lid = (uint32_t) it.get_local_id(0);
++            for (int i = 0; i < S.n; ++i) {
++                const GlmTpSeg& g = S.s[i];
++                const uint32_t hw = g.half / 4;
++                for (uint32_t c = 0; c < g.count; ++c) {
++                    const uint32_t* sp = (const uint32_t*) (g.src + (size_t) c * g.src_stride);
++                    uint32_t* dp = (uint32_t*) (g.dst + (size_t) c * g.dst_stride + (size_t) r * g.half);
++                    uint32_t* hp = tx + S.pk[i] + (size_t) c * hw;
++                    const bool same = S.send != 0 || (const void*) sp == (const void*) dp;
++                    for (uint32_t w = lid; w < hw; w += 1024) {
++                        const uint32_t v = sp[w];
++                        glm_tpu::store(hp + w, v);
++                        if (!same) dp[w] = v;
++                    }
++                }
++            }
++            sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
++            sycl::group_barrier(it.get_group());
++            if (lid == 0) {
++                sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
++                glm_tpu::store(fp, seq);
++                sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::system);
++                unsigned k = 0;
++                for (; k < spins; ++k) {
++                    sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
++                    if ((int) (glm_tpu::load(fl) - seq) >= 0) break;
++                }
++                if (k == (1u << 27)) *(volatile unsigned*) er = *(volatile unsigned*) er + 1u;
++            }
++            sycl::group_barrier(it.get_group());
++            sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::system);
++            for (int i = 0; i < S.n; ++i) {
++                const GlmTpSeg& g = S.s[i];
++                const uint32_t hw = g.half / 4;
++                for (uint32_t c = 0; c < g.count; ++c) {
++                    uint32_t* dp = (uint32_t*) (g.dst + (size_t) c * g.dst_stride + (size_t) (1 - r) * g.half);
++                    const uint32_t* hp = rx + S.pk[i] + (size_t) c * hw;
++                    for (uint32_t w = lid; w < hw; w += 1024) dp[w] = glm_tpu::load(hp + w);
++                }
++            }
++        });
++        return true;
++    }
+     uint32_t* mine = (uint32_t*) (T->hbuf + ((size_t) par * 2 + r) * T->cap);
+     const uint32_t* other = (const uint32_t*) (T->hbuf + ((size_t) par * 2 + (1 - r)) * T->cap);
+     unsigned* fm = T->flags + 16 * r;
+@@ -112,7 +378,7 @@ inline bool glm_tp_swap(GlmTp* T, sycl::queue* q, const GlmTpSeg* segs, int n) {
+                 const uint32_t* sp = (const uint32_t*) (g.src + (size_t) c * g.src_stride);
+                 uint32_t* dp = (uint32_t*) (g.dst + (size_t) c * g.dst_stride + (size_t) r * g.half);
+                 uint32_t* hp = mine + S.pk[i] + (size_t) c * hw;
+-                const bool same = (const void*) sp == (const void*) dp;
++                const bool same = S.send != 0 || (const void*) sp == (const void*) dp;
+                 for (uint32_t w = lid; w < hw; w += 1024) {
+                     const uint32_t v = sp[w];
+                     hp[w] = v;
+@@ -173,6 +439,20 @@ inline bool glm_tp_mv(GlmTp* T, const Job* j, int n, const Job* x, int nx, sycl:
+     if (!mv(c, n + nx)) return false;
+     return glm_tp_swap(T, q, sg, n);
+ }
++// the sliced jobs on this rank's rows and the whole ones beside them, no swap: what follows works on the half
++template <class Job, class Mv>
++inline bool glm_tp_mv_halves(GlmTp* T, const Job* j, int n, const Job* x, int nx, Mv&& mv) {
++    Job c[8];
++    if (n < 1 || nx < 0 || n + nx > 8) return false;
++    for (int i = 0; i < n; ++i) {
++        if (T->wptr.find(j[i].w) == T->wptr.end() || j[i].n_out % 2 != 0 || j[i].ncol > 1) return false;
++        c[i] = j[i];
++        c[i].n_out = j[i].n_out / 2;
++        c[i].y = j[i].y + (size_t) T->rank * c[i].n_out;
++    }
++    for (int i = 0; i < nx; ++i) c[n + i] = x[i];
++    return mv(c, n + nx);
++}
+ // a sliced job on this rank's rows only, its output half at y + rank * n_out / 2 (no swap: the next op reads the half)
+ template <class Job, class Mv>
+ inline bool glm_tp_mv_half(GlmTp* T, const Job& j, Mv&& mv) {
+diff --git a/src/core/glm_window.dp.cpp b/src/core/glm_window.dp.cpp
+index a0aa646..bdc6ed5 100755
+--- a/src/core/glm_window.dp.cpp
++++ b/src/core/glm_window.dp.cpp
+@@ -1586,6 +1586,11 @@ void Glm5Model::win_kda_rows(int il, int t, float** proj, float** fa, float** ga
+ // window_pipe's crew: a thread a part, each running its part's share of the window's tokens in order (win_pipe_part)
+ // - the next part's thread waits until this one has RECORDED token t's hop event (`done`), then has its stream wait
+ // on it (each token its own event: the threads run out of turn)
++static Glm5Model* tp_peer_of(Glm5Model* m) {   // (tp3) the partner that mirrors part m, or null
++    GlmTp* T = glm_tp_on(m);
++    return T != nullptr && T->rank == 0 ? (Glm5Model*) T->peer : nullptr;
++}
++constexpr int kMirror = 256;   // (tp3) win_pipe_part's k + kMirror: part k's partner
+ struct Glm5Model::PipeCrew {
+     struct Worker {
+         std::thread th;
+@@ -1598,6 +1603,13 @@ struct Glm5Model::PipeCrew {
+         std::atomic<unsigned> commits{0};                // window_commit jobs this part has enqueued (win_commit_part)
+     };
+     std::vector<std::unique_ptr<Worker>> w;
++    std::vector<std::unique_ptr<Worker>> pw;   // (tp3) the partners' threads
++    std::vector<Worker*> all() const {
++        std::vector<Worker*> v;
++        for (auto& x : w) v.push_back(x.get());
++        for (auto& x : pw) v.push_back(x.get());
++        return v;
++    }
+     std::atomic<bool> failed{false};
+     std::atomic<bool> fresh{false};   // this window's begin waits for the devices (win_pipe_begin_part)
+     std::vector<unsigned> commit_want;   // a commit not waited for (window_commit's wait = false): each part's count
+@@ -1607,14 +1619,14 @@ struct Glm5Model::PipeCrew {
+ 
+ void Glm5Model::win_crew_stop() {
+     if (crew_ == nullptr) return;
+-    for (auto& wk : crew_->w) {
++    for (auto* wk : crew_->all()) {
+         {
+             std::lock_guard<std::mutex> lk(wk->mu);
+             wk->quit = true;
+         }
+         wk->cv.notify_one();
+     }
+-    for (auto& wk : crew_->w)
++    for (auto* wk : crew_->all())
+         if (wk->th.joinable()) wk->th.join();
+     delete crew_;
+     crew_ = nullptr;
+@@ -1626,10 +1638,14 @@ void Glm5Model::win_crew_stop() {
+ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
+     Glm5Model* m = this;
+     Glm5Model* prev = nullptr;
++    const bool mirror = k >= kMirror;
++    if (mirror) k -= kMirror;
+     for (int i = 0; i < k; ++i) {
+         prev = m;
+         m = m->split_next_.get();
+     }
++    const bool last = m->split_next_ == nullptr;
++    if (mirror) m = tp_peer_of(m);   // (tp3) the same input and layers on the partner; the rows out, the head and the pick are part k's
+     const Glm5Geometry& g = g_;
+     const int E = g.n_embd;
+     const size_t hcE = (size_t) g.hc * E;
+@@ -1649,17 +1665,17 @@ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
+         operand memory, so you may need to call wait() on event return by memcpy
+         API to ensure synchronization behavior.
+         */
+-        F->cs->memcpy(W.emb + (size_t)sl * E, W.emb_h + (size_t)sl * E,
++        F->cs->memcpy(W.emb + (size_t)sl * E, fast_->win.emb_h + (size_t)sl * E,
+                       (size_t)E * sizeof(float));
+         gf::embed_streams(W.emb + (size_t) sl * E, m->state_, E, F->cs);
+     } else {
+-        GlmWq* xq = (glm_wq_hostwait() || (m->split_next_ == nullptr && glm_wq_tail_host_t(t)))
++        GlmWq* xq = (glm_wq_hostwait() || (last && glm_wq_tail_host_t(t)))
+                          ? nullptr : glm_wq_live(prev->fast_);   // (TAIL_HOST: no spin on the drafter's card)
+         if (glm_wq_say())
+             std::fprintf(stderr, "wq recv k%d t%d sl%d %s want %u flag %u\n", k, t, sl, xq ? "spin" : "host",
+                          xq ? xq->slot_seq[sl] : 0u, xq ? *(volatile unsigned*) xq->flag_h : 0u);
+         if (xq != nullptr)   // (winq) the sender's flag: a device spin, no host wait
+-            glm_wq_spin(F->cs, xq->flag_h, xq->slot_seq[sl]);
++            glm_wq_spin(F->cs, mirror ? xq->flag2_h : xq->flag_h, xq->slot_seq[sl]);
+         else
+         (prev->fast_->win.ev_tok[sl])->wait(); // SYCL port (fixups13): cross-device barrier aborts on Windows L0 - host wait
+         /*
+@@ -1685,6 +1701,10 @@ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
+         gf::set_skip(nullptr);
+         return false;
+     }
++    if (mirror) {
++        gf::set_skip(nullptr);
++        return true;
++    }
+     if (m->split_next_) {
+         gf::set_skip(nullptr);
+         /*
+@@ -1698,6 +1718,7 @@ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
+             glm_wq_mark(F, sl, 3, F->cs);   // (debug) rows out
+             xq->seq = xq->slot_seq[sl];   // (handed out by win_pipe_push)
+             glm_wq_signal(F->cs, xq->flag_h, xq->seq);
++            if (xq->flag2_h != nullptr) glm_wq_signal(F->cs, xq->flag2_h, xq->seq);   // (tp4) the receiver's partner
+             glm_wq_mark(F, sl, 4, F->cs);   // (debug) signal
+             if (glm_wq_say()) std::fprintf(stderr, "wq send k%d t%d sl%d seq %u\n", k, t, sl, xq->seq);
+         } else if (glm_wq_say()) {
+@@ -1999,6 +2020,21 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+         W.bank ^= 1;
+         W.pick_sampled = sp != nullptr && (!sp->greedy || sp->penalty_last_n > 0);   // (penalties: the sampler's pick)
+         if (W.pick_sampled) W.pick_sp = *sp;
++        if (Glm5Model* P = tp_peer_of(m)) {   // (tp3)
++            if (!crew_on) {
++                err = "glm tp: the pipelined window over pairs needs its threads";
++                return false;
++            }
++            dpct::select_device(P->dev_);
++            if (!P->win_alloc(kWinMax, err)) return false;
++            auto& WP = P->fast_->win;
++            WP.p0 = p0;
++            WP.T = 0;
++            WP.per_token = false;
++            WP.piped = true;
++            WP.bank = W.bank;
++            WP.pick_sampled = false;
++        }
+     }
+     // the tokens past a wrong draft skip their heavy kernels (STRATA_GLM_WIN_SKIP=0: they run anyway)
+     static const bool skip_on = [] {
+@@ -2010,7 +2046,10 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+         WH.from_h[WH.bank] = 1 << 30;
+         std::atomic_thread_fence(std::memory_order_seq_cst);
+         for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())
++        {
+             m->fast_->win.from = skip_on ? WH.from_h + WH.bank : nullptr;
++            if (Glm5Model* P = tp_peer_of(m)) P->fast_->win.from = m->fast_->win.from;   // (tp3)
++        }
+     }
+     /*
+     DPCT1093:72: The "dev_" device may be not the one intended for use. Adjust
+@@ -2020,11 +2059,19 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+     if (n_parts > 1 && win_threads_on()) {
+         if (crew_ == nullptr) {
+             crew_ = new PipeCrew();
+-            for (int k = 0; k < n_parts; ++k) {
+-                crew_->w.emplace_back(new PipeCrew::Worker());
+-                PipeCrew::Worker* wk = crew_->w.back().get();
++            for (int kk = 0; kk < 2 * n_parts; ++kk) {   // (tp3) the parts, then the partners
++                const int k = kk % n_parts;
++                const bool mir = kk >= n_parts;
++                if (mir) {
++                    Glm5Model* own = this;
++                    for (int i = 0; i < k; ++i) own = own->split_next_.get();
++                    if (tp_peer_of(own) == nullptr) continue;
++                }
++                auto& crew_v = mir ? crew_->pw : crew_->w;
++                crew_v.emplace_back(new PipeCrew::Worker());
++                PipeCrew::Worker* wk = crew_v.back().get();
+                 PipeCrew::Worker* before = k > 0 ? crew_->w[(size_t) k - 1].get() : nullptr;
+-                wk->th = std::thread([this, k, wk, before] {
++                wk->th = std::thread([this, k, wk, before, mir] {
+                     for (;;) {
+                         int t = -1;
+                         {
+@@ -2040,6 +2087,7 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+                             Glm5Model* m = this;
+ #pragma unroll
+                             for (int i = 0; i < k; ++i) m = m->split_next_.get();
++                            if (mir) m = tp_peer_of(m);
+                             m->win_commit_part(-1 - t);
+                             wk->commits.fetch_add(1, std::memory_order_release);
+                             continue;
+@@ -2049,6 +2097,7 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+                             Glm5Model* m = this;
+ #pragma unroll
+                             for (int i = 0; i < k; ++i) m = m->split_next_.get();
++                            if (mir) m = tp_peer_of(m);
+                             if (!m->win_pipe_begin_part(crew_->fresh.load(std::memory_order_acquire), e)) {
+                                 std::lock_guard<std::mutex> lk(crew_->emu);
+                                 if (crew_->err.empty()) crew_->err = e;
+@@ -2068,7 +2117,7 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+                         while (!wq_free && before != nullptr && before->done.load(std::memory_order_acquire) <= t &&
+                                !crew_->failed.load(std::memory_order_relaxed))
+                             std::this_thread::yield();
+-                        if (!crew_->failed.load(std::memory_order_relaxed) && !win_pipe_part(k, t, e)) {
++                        if (!crew_->failed.load(std::memory_order_relaxed) && !win_pipe_part(mir ? k + kMirror : k, t, e)) {
+                             std::lock_guard<std::mutex> lk(crew_->emu);
+                             if (crew_->err.empty()) crew_->err = e;
+                             crew_->failed.store(true);
+@@ -2081,7 +2130,7 @@ bool Glm5Model::win_pipe_begin(int32_t first, std::string& err, const strata::ke
+         crew_->failed.store(false);
+         crew_->err.clear();
+         crew_->fresh.store(fresh, std::memory_order_release);
+-        for (auto& wk : crew_->w) wk->done.store(0);
++        for (auto* wk : crew_->all()) wk->done.store(0);
+     }
+     return win_pipe_push(first, err);
+ }
+@@ -2110,10 +2159,14 @@ bool Glm5Model::win_pipe_push(int32_t token, std::string& err) {
+         if (GlmWq* xq = glm_wq_live(m->fast_))   // (winq) this token's hop seq out of part m, before any part queues it
+             xq->slot_seq[W0.bank * kPipeMax + t] = ++xq->seq_push;
+         m->fast_->win.T = t + 1;
++        if (Glm5Model* P = tp_peer_of(m)) {   // (tp3)
++            P->fast_->win.T = t + 1;
++            glm_tp_slot(glm_tp_on(m), W0.bank * kPipeMax + t);   // (tp5)
++        }
+     }
+     if (crew_ != nullptr && win_threads_on() && split_next_ != nullptr) {
+         // each part's thread takes it in turn
+-        for (auto& wk : crew_->w) {
++        for (auto* wk : crew_->all()) {
+             {
+                 std::lock_guard<std::mutex> lk(wk->mu);
+                 wk->jobs.push_back(t);
+@@ -2137,7 +2190,7 @@ bool Glm5Model::win_pipe_push(int32_t token, std::string& err) {
+ bool Glm5Model::win_pipe_settle(std::string& err) {
+     if (crew_ == nullptr || !win_threads_on() || split_next_ == nullptr) return true;
+     const int T = fast_->win.T;
+-    for (auto& wk : crew_->w)
++    for (auto* wk : crew_->all())
+         while (wk->done.load(std::memory_order_acquire) < T) std::this_thread::yield();
+     if (crew_->failed.load()) {
+         std::lock_guard<std::mutex> lk(crew_->emu);
+@@ -2170,6 +2223,7 @@ void Glm5Model::win_pipe_drain() {
+         */
+         dpct::select_device(m->dev_);
+         if (m->fast_ != nullptr) m->fast_->cs->wait();
++        if (Glm5Model* P = tp_peer_of(m)) P->fast_->cs->wait();   // (tp3)
+     }
+     /*
+     DPCT1093:75: The "dev_" device may be not the one intended for use. Adjust
+@@ -2280,6 +2334,7 @@ bool Glm5Model::win_pipe_end(int32_t* out, std::string& err) {
+         */
+         dpct::select_device(m->dev_);
+         m->fast_->cs->wait();
++        if (Glm5Model* P = tp_peer_of(m)) P->fast_->cs->wait();   // (tp3)
+     }
+     /*
+     DPCT1010:84: SYCL uses exceptions to report errors and does not use the
+@@ -2308,6 +2363,7 @@ bool Glm5Model::win_pipe_end(int32_t* out, std::string& err) {
+     }
+     for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
+         m->pos_ = p0 + T;
++        if (Glm5Model* P = tp_peer_of(m)) P->pos_ = p0 + T;   // (tp3)
+         // STRATA_GLM_PROF: the T tokens' phases on each part (its "start" holds the wait for the previous part)
+         if (m->fast_->prof_on) {
+             m->fast_->collect();
+@@ -2481,8 +2537,9 @@ void Glm5Model::win_commit_part(int n_keep) {
+ 
+ void Glm5Model::win_commit_wait() {
+     if (crew_ == nullptr || crew_->commit_want.empty()) return;
+-    for (size_t i = 0; i < crew_->w.size() && i < crew_->commit_want.size(); ++i)
+-        while (crew_->w[i]->commits.load(std::memory_order_acquire) < crew_->commit_want[i]) std::this_thread::yield();
++    const auto crew_all = crew_->all();
++    for (size_t i = 0; i < crew_all.size() && i < crew_->commit_want.size(); ++i)
++        while (crew_all[i]->commits.load(std::memory_order_acquire) < crew_->commit_want[i]) std::this_thread::yield();
+     crew_->commit_want.clear();
+ }
+ 
+@@ -2501,7 +2558,7 @@ bool Glm5Model::window_commit(int n_keep, std::string& err, bool wait) {
+     if (crewed) {
+         win_commit_wait();
+         std::vector<unsigned> want;
+-        for (auto& wk : crew_->w) {
++        for (auto* wk : crew_->all()) {
+             want.push_back(wk->commits.load(std::memory_order_acquire) + 1);
+             {
+                 std::lock_guard<std::mutex> lk(wk->mu);
+@@ -2517,11 +2574,18 @@ bool Glm5Model::window_commit(int n_keep, std::string& err, bool wait) {
+         m->pos_ = p0 + n_keep;
+         m->fast_->win.T = 0;
+     }
+-    if (GlmTp* T0 = glm_tp_on(this); T0 != nullptr && T0->rank == 0 && T0->peer != nullptr) {   // (tp)
+-        Glm5Model* m = (Glm5Model*) T0->peer;
+-        if (n_keep < T) m->win_commit_part(n_keep);
++    for (Glm5Model* o = this; o != nullptr; o = o->split_next_.get()) {   // (tp3) every part's partner
++        Glm5Model* m = tp_peer_of(o);
++        if (m == nullptr) continue;
++        if (n_keep < T && !crewed) m->win_commit_part(n_keep);
+         m->pos_ = p0 + n_keep;
+         m->fast_->win.T = 0;
++        GlmTp* TA = glm_tp_on(o);
++        const unsigned to = TA->errw[0] + glm_tp_on(m)->errw[0];
++        if (to != TA->said_timeouts) {
++            std::fprintf(stderr, "glm tp: part %d: %u swap spin timeouts so far (the pair fell out of step)\n", o->part_, to);
++            TA->said_timeouts = to;
++        }
+     }
+     /*
+     DPCT1093:88: The "dev_" device may be not the one intended for use. Adjust
+diff --git a/src/core/glm_winq.hpp b/src/core/glm_winq.hpp
+index de5b02e..2c22814 100755
+--- a/src/core/glm_winq.hpp
++++ b/src/core/glm_winq.hpp
+@@ -26,6 +26,7 @@ struct GlmWq {
+     unsigned seq = 0;             // the last seq signalled
+     unsigned seq_push = 0;        // the last seq handed out by win_pipe_push (each pushed token: one hop a part)
+     unsigned slot_seq[64] = {};
++    unsigned* flag2_h = nullptr;   // (tp4) the same seq for the receiver's partner, in that card's own context
+     float* hop_own = nullptr;      // the window's hop rows (both banks) in the sender's own context
+     float* hop_shared = nullptr;   // W.hop_h it stands in for while swapped
+     sycl::event mk[64][6];          // (debug) markers on this part's queue per slot: spin, rows in, layers, rows out, signal, enter
+diff --git a/src/forkxmx/fused-gemm.cpp b/src/forkxmx/fused-gemm.cpp
+index b666d65..de48f10 100755
+--- a/src/forkxmx/fused-gemm.cpp
++++ b/src/forkxmx/fused-gemm.cpp
+@@ -1009,12 +1009,17 @@ static void grouped_dequant_gemm_launch(const char * src0_dd, const size_t exper
+ 
+ // src1 f32 rows -> packed [K/V][n_tiles*BN][V], tile t holds its rows [n0, n1) at columns t*BN..,
+ // zero past n1. The column runs fastest so a sub-group writes one contiguous run.
++// (tp7) where the rows are read from: row r = y[ids[r]] (ids), 16-bit rows h (h), rows ld apart (ld); set by the shim for one call
++struct maya_fg_src_t { const int32_t * ids = nullptr; const sycl::half * h = nullptr; int64_t ld = 0; };
++thread_local maya_fg_src_t maya_fg_src;
+ template <typename S>
+ static void grouped_gemm_pack_b(const float * y, typename S::tsb * packed, const ggml_sycl_grouped_gemm_tile * tiles,
+                                 int Npad, int K, dpct::queue_ptr stream) {
+     using E        = typename S::EB;
+     constexpr int V = S::VNNI;
+     const int kqs   = K / V;
++    const maya_fg_src_t from = maya_fg_src;
++    const size_t        ld   = from.ld > 0 ? (size_t) from.ld : (size_t) K;
+     stream->parallel_for(sycl::range<1>((size_t) Npad * kqs), [=](sycl::id<1> id) {
+         const size_t                      idx  = id[0];
+         const int                         kq   = idx / Npad;
+@@ -1024,10 +1029,17 @@ static void grouped_gemm_pack_b(const float * y, typename S::tsb * packed, const
+         // one guarded load run per work-item, as a per-element select costs ~1.5% prefill
+         typename S::tsb vals[V] = {};
+         if (row < tile.n1) {
+-            const float * src = y + (size_t) row * K + V * kq;
++            const size_t at = (size_t) (from.ids != nullptr ? from.ids[row] : row) * ld + V * kq;
++            if (from.h != nullptr) {
+ #pragma unroll
+-            for (int v = 0; v < V; ++v) {
+-                vals[v] = E::cvt(src[v]);
++                for (int v = 0; v < V; ++v) {
++                    vals[v] = E::cvt((float) from.h[at + v]);
++                }
++            } else {
++#pragma unroll
++                for (int v = 0; v < V; ++v) {
++                    vals[v] = E::cvt(y[at + v]);
++                }
+             }
+         }
+         typename S::tsb * out = packed + ((size_t) kq * Npad + n) * V;
+diff --git a/src/forkxmx/maya_fg_shim.cpp b/src/forkxmx/maya_fg_shim.cpp
+index 377c5dc..b58af24 100755
+--- a/src/forkxmx/maya_fg_shim.cpp
++++ b/src/forkxmx/maya_fg_shim.cpp
+@@ -50,6 +50,11 @@ struct Pool : ggml_sycl_pool {
+             *actual_size = b.second;
+             return b.first;
+         }
++        if (!free_list.empty()) {   // (tp7) every idle buffer is too small: give them back first
++            q->wait();
++            for (auto& b : free_list) sycl::free(b.first, *q);
++            free_list.clear();
++        }
+         void* p = sycl::malloc_device(size, *q);
+         *actual_size = p != nullptr ? size : 0;
+         return p;
+@@ -76,6 +81,14 @@ Pool& pool_for(sycl::queue* q) {
+ 
+ int ggml_sycl_get_env(const char* name, int default_val) { return env_int(name, default_val); }
+ 
++struct maya_fg_src_t { const int32_t * ids = nullptr; const sycl::half * h = nullptr; int64_t ld = 0; };   // (fused-gemm.cpp's)
++extern thread_local maya_fg_src_t maya_fg_src;
++extern "C" void maya_fg_set_src(const int* ids, const void* h, long long ld) {
++    maya_fg_src.ids = ids;
++    maya_fg_src.h = (const sycl::half*) h;
++    maya_fg_src.ld = ld;
++}
++
+ extern "C" int maya_fg_type_ok(int type) {
+     settings_once();
+     return ggml_sycl_xmx_gather_type_enabled((ggml_type) type) ? 1 : 0;
+diff --git a/src/kernels/cuda/glm_batch.dp.cpp b/src/kernels/cuda/glm_batch.dp.cpp
+index 702c2bb..0f87018 100755
+--- a/src/kernels/cuda/glm_batch.dp.cpp
++++ b/src/kernels/cuda/glm_batch.dp.cpp
+@@ -445,7 +445,7 @@ the code, or use smaller sub-group size to avoid high register pressure.
+ */
+ __dpct_inline__ void kda_conv_kernel(Ptr3 proj, Ptr3 w,
+                                      const float *__restrict__ conv_state,
+-                                     WPtr3 out, int T, int DI) {
++                                     WPtr3 out, int T, int DI, int DS) {
+     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+     const int c = item_ct1.get_group(2) * item_ct1.get_local_range(2) +
+                   item_ct1.get_local_id(2);
+@@ -454,7 +454,7 @@ __dpct_inline__ void kda_conv_kernel(Ptr3 proj, Ptr3 w,
+               t0 = item_ct1.get_group(1) * kConvRun,
+               t1 = sycl::min(T, t0 + kConvRun);
+     const float* in = proj.p[role];
+-    const float* st = conv_state + (size_t) role * DI * HIST + (size_t) HIST * c;
++    const float* st = conv_state + (size_t) role * DS * HIST + (size_t) HIST * c;
+     const float* wc = w.p[role] + (size_t) (HIST + 1) * c;
+     float wr[HIST + 1], win[HIST > 0 ? HIST : 1];
+ #pragma unroll
+@@ -480,14 +480,14 @@ __dpct_inline__ void kda_conv_kernel(Ptr3 proj, Ptr3 w,
+ 
+ __dpct_inline__ void kda_conv_state_kernel(Ptr3 proj,
+                                            float *__restrict__ conv_state,
+-                                           int T, int DI, int dconv) {
++                                           int T, int DI, int dconv, int DS) {
+     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+     const int i = item_ct1.get_group(2) * item_ct1.get_local_range(2) +
+                   item_ct1.get_local_id(2);
+     if (i >= 3 * DI) return;
+     const int role = i / DI, c = i - role * DI;
+     const int hist = dconv - 1;
+-    float* st = conv_state + (size_t) role * DI * hist + (size_t) hist * c;
++    float* st = conv_state + (size_t) role * DS * hist + (size_t) hist * c;
+     float old[8];
+ #pragma unroll
+     for (int j = 0; j < hist && j < 8; ++j) old[j] = st[j];
+@@ -3876,9 +3876,9 @@ void hc_finish(const HcFinishArgs &a, dpct::queue_ptr s) {
+     check("hc_finish");
+ }
+ 
+-void kda_conv(const float *const proj[3], const float *const conv_w[3],
++void kda_conv_part(const float *const proj[3], const float *const conv_w[3],
+               const float *conv_state, float *const out[3], int T, int d_inner,
+-              int d_conv, dpct::queue_ptr s) {
++              int d_conv, dpct::queue_ptr s, int d_state) {
+     if (T <= 0) return;
+     Ptr3 p{{proj[0], proj[1], proj[2]}}, w{{conv_w[0], conv_w[1], conv_w[2]}};
+     WPtr3 o{{out[0], out[1], out[2]}};
+@@ -3893,7 +3893,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<0>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<0>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 1: {
+@@ -3904,7 +3904,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<1>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<1>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 2: {
+@@ -3915,7 +3915,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<2>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<2>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 3: {
+@@ -3926,7 +3926,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<3>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<3>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 4: {
+@@ -3937,7 +3937,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<4>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<4>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 5: {
+@@ -3948,7 +3948,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<5>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<5>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 6: {
+@@ -3959,7 +3959,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<6>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<6>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+     case 7: {
+@@ -3970,7 +3970,7 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+             sycl::nd_range<3>(grid * sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_kernel<7>(p, w, conv_state, o, T, d_inner);
++                kda_conv_kernel<7>(p, w, conv_state, o, T, d_inner, d_state);
+             });
+     } break;
+         default: std::fprintf(stderr, "glm batch: kda_conv: d_conv %d unsupported (1..8)\n", d_conv); break;
+@@ -3978,8 +3978,13 @@ void kda_conv(const float *const proj[3], const float *const conv_w[3],
+     check("kda_conv");
+ }
+ 
+-void kda_conv_state(const float *const proj[3], float *conv_state, int T,
+-                    int d_inner, int d_conv, dpct::queue_ptr s) {
++void kda_conv(const float *const proj[3], const float *const conv_w[3],
++              const float *conv_state, float *const out[3], int T, int d_inner,
++              int d_conv, dpct::queue_ptr s) {
++    kda_conv_part(proj, conv_w, conv_state, out, T, d_inner, d_conv, s, d_inner);
++}
++void kda_conv_state_part(const float *const proj[3], float *conv_state, int T,
++                    int d_inner, int d_conv, dpct::queue_ptr s, int d_state) {
+     if (T <= 0) return;
+     Ptr3 p{{proj[0], proj[1], proj[2]}};
+     {
+@@ -3991,12 +3996,16 @@ void kda_conv_state(const float *const proj[3], float *conv_state, int T,
+                                   sycl::range(1, 1, 256),
+                               sycl::range(1, 1, 256)),
+             exp_props, [=](sycl::nd_item<3> item_ct1) {
+-                kda_conv_state_kernel(p, conv_state, T, d_inner, d_conv);
++                kda_conv_state_kernel(p, conv_state, T, d_inner, d_conv, d_state);
+             });
+     }
+     check("kda_conv_state");
+ }
+ 
++void kda_conv_state(const float *const proj[3], float *conv_state, int T,
++                    int d_inner, int d_conv, dpct::queue_ptr s) {
++    kda_conv_state_part(proj, conv_state, T, d_inner, d_conv, s, d_inner);
++}
+ void kda_rec(const float *q, const float *k, const float *v,
+              const float *g1_raw, const float *dt_bias, const float *ssm_a,
+              float lower_bound, const float *beta_raw, float *state,
+@@ -4797,6 +4806,169 @@ static void maya_attn_xmx(sycl::queue& q, const float* q_abs, const uint16_t* la
+     });
+ }
+ 
++// (tp12) maya_attn_xmx with HB blocks of 16 heads in one group: one fetch of the latent rows for all of them
++template <int HB, int GA> static void attn_shared(sycl::queue& q, const float* q_abs, const uint16_t* lat, const int* cells, const int* n_sel,
++                          int n_sel_max, int NH, float scale, int T, float* ctx) {
++    namespace mx = sycl::ext::oneapi::experimental::matrix;
++    constexpr int KV = 512, AX_HG = 16, AX_CH = 32, AX_LDL = KV + 16;
++    q.submit([&](sycl::handler& h) {
++        sycl::local_accessor<sycl::half, 1> sQT(sycl::range<1>(HB * KV * AX_HG), h);
++        sycl::local_accessor<sycl::half, 1> sL(sycl::range<1>(AX_CH * AX_LDL), h);
++        sycl::local_accessor<float, 1> sS(sycl::range<1>(HB * 2 * AX_CH * AX_HG), h);
++        sycl::local_accessor<sycl::half, 1> sP(sycl::range<1>(HB * AX_HG * AX_CH), h);
++        sycl::local_accessor<float, 1> s_m(sycl::range<1>(HB * AX_HG), h), s_l(sycl::range<1>(HB * AX_HG), h), s_sc(sycl::range<1>(HB * AX_HG), h);
++        sycl::local_accessor<int, 1> s_cell(sycl::range<1>(AX_CH), h);
++        h.parallel_for(sycl::nd_range<2>(sycl::range<2>((size_t) T, (size_t) (NH / AX_HG) * 128), sycl::range<2>(1, HB * 128)),
++                       [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(16)]] {
++            const auto sg = it.get_sub_group();
++            const int t = (int) it.get_group(0), gid = (int) it.get_local_id(1), hb = gid >> 7, tid = gid & 127, h0 = ((int) it.get_group(1) * HB + hb) * AX_HG;
++            const int w = (int) sg.get_group_linear_id() & 7, lane = (int) sg.get_local_linear_id();
++            const int ns = n_sel[t];
++            const int* cl = cells + (size_t) t * n_sel_max;
++            // Q^T, packed: element (k, n) at ((k / 2) * 16 + n) * 2 + (k & 1)
++            const float* qa = q_abs + ((size_t) t * NH + h0) * KV;
++            for (int i = tid; i < AX_HG * KV; i += 128) {
++                const int hd = i / KV, k = i - hd * KV;
++                sQT[hb * KV * AX_HG + ((k >> 1) * AX_HG + hd) * 2 + (k & 1)] = (sycl::half) qa[i];
++            }
++            if (tid < AX_HG) { s_m[hb * AX_HG + tid] = -INFINITY; s_l[hb * AX_HG + tid] = 0.0f; }
++            // (hxacc) named locals, not acc[2][4]: Linux IGC rejects get_wi_data on joint_matrix array elements
++            using AccJM = mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, 8, 16>;
++            AccJM acc00, acc01, acc02, acc03, acc10, acc11, acc12, acc13;
++            mx::joint_matrix_fill(sg, acc00, 0.0f); mx::joint_matrix_fill(sg, acc01, 0.0f);
++            mx::joint_matrix_fill(sg, acc02, 0.0f); mx::joint_matrix_fill(sg, acc03, 0.0f);
++            mx::joint_matrix_fill(sg, acc10, 0.0f); mx::joint_matrix_fill(sg, acc11, 0.0f);
++            mx::joint_matrix_fill(sg, acc12, 0.0f); mx::joint_matrix_fill(sg, acc13, 0.0f);
++            auto pL = sL.template get_multi_ptr<sycl::access::decorated::no>();
++            auto pQ = sQT.template get_multi_ptr<sycl::access::decorated::no>() + hb * KV * AX_HG;
++            auto pP = sP.template get_multi_ptr<sycl::access::decorated::no>() + hb * AX_HG * AX_CH;
++            const int so = hb * 2 * AX_CH * AX_HG, po = hb * AX_HG * AX_CH, mo = hb * AX_HG;
++            const int mt = w & 3, ks = w >> 2;
++            for (int s0 = 0; s0 < ns; s0 += AX_CH) {
++                it.barrier(sycl::access::fence_space::local_space);
++                if (gid < AX_CH) s_cell[gid] = s0 + tid < ns ? cl[s0 + tid] : -1;
++                it.barrier(sycl::access::fence_space::local_space);
++                if constexpr (GA == 0) {
++                for (int i = gid; i < AX_CH * (KV / 8); i += HB * 128) {
++                    const int s = i >> 6, c = i & 63;
++                    const int cell = s_cell[s];
++                    *(sycl::uint4*) &sL[s * AX_LDL + c * 8] =
++                        cell < 0 ? sycl::uint4(0u, 0u, 0u, 0u) : ((const sycl::uint4*) (lat + (size_t) KV * cell))[c];
++                }
++                } else {
++                for (int b = (int) sg.get_group_linear_id(); b < AX_CH * 2; b += HB * 8) {   // 512 bytes a sub-group
++                    const int s = b >> 1, cell = s_cell[s];
++                    sycl::vec<uint32_t, 8> v(0u);
++                    if (cell >= 0) v = sg.load<8>(sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::yes>((const uint32_t*) (lat + (size_t) KV * cell) + (b & 1) * 128));
++                    sycl::uint* o = (sycl::uint*) &sL[s * AX_LDL + (b & 1) * 256];
++#pragma unroll
++                    for (int k = 0; k < 8; ++k) o[k * 16 + lane] = v[k];
++                }
++                }
++                it.barrier(sycl::access::fence_space::local_space);
++                {   // S^T partial: cells 8 mt.., K half ks
++                    mx::joint_matrix<sycl::sub_group, float, mx::use::accumulator, 8, 16> c;
++                    mx::joint_matrix_fill(sg, c, 0.0f);
++#pragma unroll 4
++                    for (int kk = 0; kk < 16; ++kk) {
++                        const int k0 = ks * 256 + kk * 16;
++                        mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, 8, 16, mx::layout::row_major> ma;
++                        mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, 16, 16, mx::layout::ext_intel_packed> mb;
++                        mx::joint_matrix_load(sg, ma, pL + (8 * mt) * AX_LDL + k0, AX_LDL);
++                        mx::joint_matrix_load(sg, mb, pQ + (k0 / 2) * AX_HG * 2, AX_HG * 2);
++                        mx::joint_matrix_mad(sg, c, ma, mb, c);
++                    }
++                    auto wd = sycl::ext::oneapi::detail::get_wi_data(sg, c);   // lane = head, element i = cell 8 mt + i
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) sS[so + (ks * AX_CH + 8 * mt + i) * AX_HG + lane] = (float) wd[i];
++                }
++                it.barrier(sycl::access::fence_space::local_space);
++                {   // online softmax: head tid >> 3, cells 4 (tid & 7)..+3
++                    const int hd = tid >> 3, g = tid & 7;
++                    float v[4], mxv = -INFINITY;
++#pragma unroll
++                    for (int j = 0; j < 4; ++j) {
++                        const int c = 4 * g + j;
++                        v[j] = s_cell[c] < 0 ? -INFINITY : (sS[so + c * AX_HG + hd] + sS[so + (AX_CH + c) * AX_HG + hd]) * scale;
++                        mxv = sycl::fmax(mxv, v[j]);
++                    }
++                    const float m_old = s_m[mo + hd];
++#pragma unroll
++                    for (int o = 1; o < 8; o <<= 1) mxv = sycl::fmax(mxv, sycl::permute_group_by_xor(sg, mxv, o));
++                    const float m_new = sycl::fmax(m_old, mxv);
++                    float sum = 0.0f;
++#pragma unroll
++                    for (int j = 0; j < 4; ++j) {
++                        const float e = v[j] == -INFINITY ? 0.0f : sycl::native::exp(v[j] - m_new);
++                        sum += e;
++                        sP[po + hd * AX_CH + 4 * g + j] = (sycl::half) e;
++                    }
++#pragma unroll
++                    for (int o = 1; o < 8; o <<= 1) sum += sycl::permute_group_by_xor(sg, sum, o);
++                    if (g == 0) {
++                        const float sc = m_old == -INFINITY ? 0.0f : sycl::native::exp(m_old - m_new);
++                        s_sc[mo + hd] = sc; s_l[mo + hd] = s_l[mo + hd] * sc + sum; s_m[mo + hd] = m_new;
++                    }
++                }
++                it.barrier(sycl::access::fence_space::local_space);
++                // O (heads x columns 64 w..) *= scale per head; O += P . L
++                {
++                    float sc0[8], sc1[8];
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) { sc0[i] = s_sc[mo + i]; sc1[i] = s_sc[mo + 8 + i]; }
++                    auto scale_jm = [&](AccJM& jm, const float* sc) {
++                        auto wd = sycl::ext::oneapi::detail::get_wi_data(sg, jm);
++#pragma unroll
++                        for (int i = 0; i < 8; ++i) wd[i] = (float) wd[i] * sc[i];
++                    };
++                    scale_jm(acc00, sc0); scale_jm(acc01, sc0); scale_jm(acc02, sc0); scale_jm(acc03, sc0);
++                    scale_jm(acc10, sc1); scale_jm(acc11, sc1); scale_jm(acc12, sc1); scale_jm(acc13, sc1);
++                }
++#pragma unroll
++                for (int kk = 0; kk < 2; ++kk) {
++                    mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::a, 8, 16, mx::layout::row_major> pa0, pa1;
++                    mx::joint_matrix_load(sg, pa0, pP + 0 * AX_CH + 16 * kk, AX_CH);
++                    mx::joint_matrix_load(sg, pa1, pP + 8 * AX_CH + 16 * kk, AX_CH);
++                    mx::joint_matrix<sycl::sub_group, sycl::half, mx::use::b, 16, 16, mx::layout::row_major> lb0, lb1, lb2, lb3;
++                    mx::joint_matrix_load(sg, lb0, pL + (16 * kk) * AX_LDL + 64 * w + 0, AX_LDL);
++                    mx::joint_matrix_load(sg, lb1, pL + (16 * kk) * AX_LDL + 64 * w + 16, AX_LDL);
++                    mx::joint_matrix_load(sg, lb2, pL + (16 * kk) * AX_LDL + 64 * w + 32, AX_LDL);
++                    mx::joint_matrix_load(sg, lb3, pL + (16 * kk) * AX_LDL + 64 * w + 48, AX_LDL);
++                    mx::joint_matrix_mad(sg, acc00, pa0, lb0, acc00);
++                    mx::joint_matrix_mad(sg, acc01, pa0, lb1, acc01);
++                    mx::joint_matrix_mad(sg, acc02, pa0, lb2, acc02);
++                    mx::joint_matrix_mad(sg, acc03, pa0, lb3, acc03);
++                    mx::joint_matrix_mad(sg, acc10, pa1, lb0, acc10);
++                    mx::joint_matrix_mad(sg, acc11, pa1, lb1, acc11);
++                    mx::joint_matrix_mad(sg, acc12, pa1, lb2, acc12);
++                    mx::joint_matrix_mad(sg, acc13, pa1, lb3, acc13);
++                }
++            }
++            it.barrier(sycl::access::fence_space::local_space);
++            {
++                float inv0[8], inv1[8];
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    const float L0 = s_l[mo + i], L1 = s_l[mo + 8 + i];
++                    inv0[i] = L0 > 0.0f ? 1.0f / L0 : 0.0f;
++                    inv1[i] = L1 > 0.0f ? 1.0f / L1 : 0.0f;
++                }
++                auto finish = [&](AccJM& jm, const float* inv, int a, int b) {
++                    auto wd = sycl::ext::oneapi::detail::get_wi_data(sg, jm);
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) wd[i] = (float) wd[i] * inv[i];
++                    float* o = ctx + ((size_t) t * NH + h0 + 8 * a) * KV + 64 * w + 16 * b;
++                    mx::joint_matrix_store(sg, jm,
++                                           sycl::address_space_cast<sycl::access::address_space::global_space, sycl::access::decorated::no>(o),
++                                           KV, mx::layout::row_major);
++                };
++                finish(acc00, inv0, 0, 0); finish(acc01, inv0, 0, 1); finish(acc02, inv0, 0, 2); finish(acc03, inv0, 0, 3);
++                finish(acc10, inv1, 1, 0); finish(acc11, inv1, 1, 1); finish(acc12, inv1, 1, 2); finish(acc13, inv1, 1, 3);
++            }
++        });
++    });
++}
++
+ void mla_attn(const float *q_abs, const uint16_t *lat, const int *cells,
+               const int *n_sel, int n_sel_max, int n_head, int kv_lora,
+               float scale, int T, float *ctx, dpct::queue_ptr s,
+@@ -4816,6 +4988,10 @@ void mla_attn(const float *q_abs, const uint16_t *lat, const int *cells,
+         return on;
+     }();
+     if (xmx_attn && !lat_q8 && n_head % 16 == 0) {
++        static const bool share = [] { const char* e = std::getenv("STRATA_GLM_ATTN_SHARE"); return e != nullptr && std::atoi(e) != 0; }();
++        if (share && n_head == 64) attn_shared<4, 0>(*s, q_abs, lat, cells, n_sel, n_sel_max, n_head, scale, T, ctx);
++        else if (share && n_head == 32) attn_shared<2, 0>(*s, q_abs, lat, cells, n_sel, n_sel_max, n_head, scale, T, ctx);
++        else
+         maya_attn_xmx(*s, q_abs, lat, cells, n_sel, n_sel_max, n_head, scale, T, ctx);
+         return;
+     }
+diff --git a/src/kernels/cuda/glm_fast.dp.cpp b/src/kernels/cuda/glm_fast.dp.cpp
+index 48f8f22..ec9f584 100755
+--- a/src/kernels/cuda/glm_fast.dp.cpp
++++ b/src/kernels/cuda/glm_fast.dp.cpp
+@@ -10,6 +10,7 @@
+ #include "maya_compat.hpp"
+ #include "strata/sycl_math.hpp"
+ #include "strata/kernels/glm_fast.hpp"
++#include "strata/kernels/glm_q6x.hpp"
+ #include "strata/kernels/glm_batch.hpp"   // mla_decode_v70 (Volta)
+ #include "strata/kernels/exl3.hpp"
+ #if defined(STRATA_USE_HIP)
+@@ -4151,7 +4152,7 @@ __dpct_inline__ void kda_prep_block(const KdaPrepArgs &a, int h, int role) {
+ 
+ __dpct_inline__ void kda_prep_kernel(const STRATA_GRID_CONSTANT KdaPrepArgs a) {
+     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+-    kda_prep_block(a, item_ct1.get_group(2), item_ct1.get_group(1));
++    kda_prep_block(a, a.h0 + (int) item_ct1.get_group(2), item_ct1.get_group(1));
+ }
+ struct KdaPrepBatch {
+     KdaPrepArgs a[kKdaLayers];
+@@ -8213,6 +8214,7 @@ int mv_type_ok(int t) {
+         case kTypeF32: case kTypeBF16: case 12: case 13: case 14: case 8: case 16: case 18: case 19: case 23: case 10: case 11:
+         case 17: case 22: case 21: case 29: return 1;
+         case exl3::kTypeEXL3: return 1;   // forwarded to the EXL3 kernels (mv below)
++        case q6x::kType: return 1;   // forwarded to the matrix units (q6x_jobs)
+         default: return 0;
+     }
+ }
+@@ -8443,6 +8445,23 @@ static bool exl3_jobs(const MvJob *jobs, int n, int nt, bool *done,
+ // A job without the activations its weight type reads - F32 / BF16 the floats (xf), the quantized types the q8_1
+ // (xq), EXL3 either - is refused: its kernel would read from address 0 (issue #173: a BF16 DFlash2 drafter's GEMVs
+ // carried no xf, and its first draft faulted the device for good)
++// Q6_K in the matrix units' layout: its own launch, marked done (nt > 0: mv_nt's packed activations as columns)
++static bool q6x_jobs(const MvJob* jobs, int n, int nt, bool* done, const int* skip, dpct::queue_ptr s) {
++    MvJob x[kMaxMvJobs];
++    int m = 0;
++    for (int i = 0; i < n; ++i) {
++        if (done[i] || jobs[i].type != q6x::kType) continue;
++        x[m] = jobs[i];
++        if (nt > 0) {
++            x[m].ncol = nt;
++            x[m].xq_cstride = (int64_t) (jobs[i].n_in / 32) * (int64_t) sizeof(block_q8_1);
++            x[m].y_cstride = jobs[i].n_out;
++        }
++        ++m;
++        done[i] = true;
++    }
++    return m == 0 || q6x::mv(x, m, skip, *s);
++}
+ static bool mv_inputs_ok(const MvJob* jobs, int n, const char* who) {
+     for (int i = 0; i < n; ++i) {
+         const MvJob& j = jobs[i];
+@@ -8477,6 +8496,7 @@ bool mv(const MvJob *jobs, int n, dpct::queue_ptr s) {
+     // EXL3 weights (w: an exl3::Mat): their own kernels, F32 input when the job has it, else the q8_1 - a job of
+     // several columns (a verify window's tokens) as one EXL3 job a column
+     if (!exl3_jobs(jobs, n, 0, done, s)) return false;
++    if (!q6x_jobs(jobs, n, 0, done, g_skip, s)) return false;
+     {
+         bool all = true;
+         for (int i = 0; i < n; ++i) all = all && done[i];
+@@ -9108,6 +9128,12 @@ bool mv_nt(const MvJob *jobs, int n, int nt, dpct::queue_ptr s) {
+     static const bool typed = maya_env("STRATA_GLM_MV_GENERIC") == nullptr;
+     bool done[kMaxMvJobs] = {};
+     if (!exl3_jobs(jobs, n, nt, done, s)) return false;   // (EXL3: one EXL3 job an activation)
++    if (!q6x_jobs(jobs, n, nt, done, nullptr, s)) return false;
++    {
++        bool all = true;
++        for (int i = 0; i < n; ++i) all = all && done[i];
++        if (all) return true;
++    }
+     if (nt > 8) {
+         // more activations than the kernels take (a verify window's rows, STRATA_GLM_MULTI_MTP): the rest in groups of
+         // 8 - each activation's output is mv()'s for it alone either way (the EXL3 jobs above took all nt at once)
+@@ -9400,7 +9426,7 @@ void kda_prep(const KdaPrepArgs &a, dpct::queue_ptr s) {
+             sycl::ext::oneapi::experimental::use_root_sync};
+ 
+         s->parallel_for(
+-            sycl::nd_range<3>(sycl::range(1, 11, a.n_head) *
++            sycl::nd_range<3>(sycl::range(1, 11, (a.hn > 0 ? a.hn : a.n_head)) *
+                                   sycl::range(1, 1, 128),
+                               sycl::range(1, 1, 128)),
+             exp_props,
+@@ -11054,6 +11080,15 @@ void moe_gate_up(int gu_type, const MoeDev &d_in, int k, int n_embd, int n_ff,
+                  float limit, const void *xq, void *hq, const void *sh_down,
+                  int sh_type, const void *sh_hq, int n_ff_sh, float *sh_out,
+                  dpct::queue_ptr s) {
++    if (sh_type == q6x::kType && sh_down != nullptr && sh_out != nullptr) {
++        // the shared expert's down in the matrix units' layout: its own launch, not a row of this one's blocks
++        const MvJob sd = {sh_down, sh_hq, nullptr, sh_out, nullptr, 1.0f, sh_type, n_ff_sh, n_embd};
++        if (!mv(&sd, 1, s)) {
++            std::fprintf(stderr, "glm_fast moe_gate_up: the shared expert's down\n");
++            g_launch_errors.fetch_add(1, std::memory_order_relaxed);
++        }
++        sh_down = nullptr;
++    }
+     MoeDev d = d_in;
+     d.skip = g_skip;
+ #if defined(STRATA_USE_HIP)
+@@ -11772,6 +11807,63 @@ moe_win_down_kernel(const STRATA_GRID_CONSTANT MoeWin w) {
+     }
+ }
+ 
++// (glm-tpu) STRATA_GLM_WIN_FLAT, bits: 1 = down, 2 = gate / up.  The grouped kernels give a sub-group (down) or a turn
++// (gate / up) to each MEMBER of an expert's group, so a lone pick leaves 7 of 8 sub-groups idle; here each takes the
++// next PICK (picks sorted by expert, so repeats still sit side by side).  The same rows_dot per pick: the same bits.
++static int win_flat() { static const int v = std::getenv("STRATA_GLM_WIN_FLAT") ? std::atoi(std::getenv("STRATA_GLM_WIN_FLAT")) : 0; return v; }
++template <int TG> __dpct_inline__ void moe_win_gu_flat_kernel(const MoeWin &w) {
++    auto it = sycl::ext::oneapi::this_work_item::get_nd_item<3>(); auto wg = sycl::ext::oneapi::this_work_item::get_work_group<3>();
++    const int m = it.get_group(1), chunk = it.get_group(2);
++    if (m >= w.grp_start[*w.n_groups]) return;
++    const int lane = it.get_local_id(2) & 31, warp = it.get_local_id(2) >> 5;
++    auto &sg = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[GU_ROWS]>(wg);
++    auto &su = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[GU_ROWS]>(wg);
++    auto &s_tab = *sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[TabWords<TG>::n]>(wg);
++    load_tab<TG>(s_tab); it.barrier();
++    const int e = w.grp_ent[m], t = e >> 3; const size_t rb = rbytes<TG>(w.n_embd); const uint8_t *blob = (const uint8_t *)w.plan_ptr[e];
++    constexpr int RPW = GU_ROWS / GU_WARPS; const uint8_t *rows[2 * RPW]; float s[2 * RPW];
++#pragma unroll
++    for (int j = 0; j < RPW; ++j) {
++        const int r = chunk * GU_ROWS + warp * RPW + j;
++        rows[j] = blob + (size_t)r * rb; rows[RPW + j] = blob + (size_t)w.n_ff * rb + (size_t)r * rb;
++    }
++    rows_dot<TG, 2 * RPW>(rows, (const block_q8_1 *)((const uint8_t *)w.xq + (size_t)t * w.xq_stride), w.n_embd, lane, s_tab, s);
++    if (lane == 0)
++#pragma unroll
++        for (int j = 0; j < RPW; ++j) { sg[warp * RPW + j] = s[j]; su[warp * RPW + j] = s[RPW + j]; }
++    it.barrier();
++    if (warp == 0) {
++        const float gv = sycl::fmin(sg[lane], w.limit), u = sycl::fmin(sycl::fmax(su[lane], -w.limit), w.limit);
++        q8_1_store_warp((gv / (1.0f + sycl::native::exp(-gv))) * u, (block_q8_1 *)w.hq + (size_t)e * (w.n_ff / 32) + chunk, lane);
++    }
++}
++template <int TD> __dpct_inline__ void moe_win_down_flat_kernel(const MoeWin &w) {
++    auto it = sycl::ext::oneapi::this_work_item::get_nd_item<3>(); auto wg = sycl::ext::oneapi::this_work_item::get_work_group<3>();
++    constexpr int NR = DOWN_ROWS; const int lane = it.get_local_id(2) & 31, warp = it.get_local_id(2) >> 5, tot = w.grp_start[*w.n_groups], m0 = it.get_group(1) * 8;
++    if (m0 >= tot) return;
++    auto &s_tab = *sycl::ext::oneapi::group_local_memory_for_overwrite<uint32_t[TabWords<TD>::n]>(wg);
++    load_tab<TD>(s_tab); it.barrier();
++    if (m0 + warp >= tot) return;
++    const int e = w.grp_ent[m0 + warp], r0 = it.get_group(2) * NR; const size_t drb = rbytes<TD>(w.n_ff);
++    const uint8_t *rows[NR]; float s[NR];
++#pragma unroll
++    for (int j = 0; j < NR; ++j) rows[j] = (const uint8_t *)w.plan_ptr[e] + w.down_off + (size_t)(r0 + j) * drb;
++    rows_dot<TD, NR>(rows, (const block_q8_1 *)w.hq + (size_t)e * (w.n_ff / 32), w.n_ff, lane, s_tab, s);
++    if (lane == 0)
++#pragma unroll
++        for (int j = 0; j < NR; ++j) w.part[(size_t)e * w.n_embd + r0 + j] = s[j];
++}
++template <int T> void win_gu_flat(const MoeWin &w, dpct::queue_ptr s) {
++    const MoeWin c = w; const sycl::range<3> L(1, 1, GU_WARPS * 32), G(1, (size_t)(w.T * w.k), (size_t)(w.n_ff / GU_ROWS) * GU_WARPS * 32);
++    s->parallel_for(sycl::nd_range<3>(G, L), sycl::ext::oneapi::experimental::properties{sycl::ext::oneapi::experimental::use_root_sync},
++                    [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { moe_win_gu_flat_kernel<T>(c); });
++}
++template <int T> void win_down_flat(const MoeWin &w, dpct::queue_ptr s) {
++    const MoeWin c = w; const sycl::range<3> L(1, 1, 256), G(1, (size_t)((w.T * w.k + 7) / 8), (size_t)(w.n_embd / DOWN_ROWS) * 256);
++    s->parallel_for(sycl::nd_range<3>(G, L), sycl::ext::oneapi::experimental::properties{sycl::ext::oneapi::experimental::use_root_sync},
++                    [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { moe_win_down_flat_kernel<T>(c); });
++}
++
+ // each token's output rows: its entries' partials in plan order, the host's disk answer, the shared expert (moe_down's
+ // combine)
+ __dpct_inline__ void
+@@ -11825,7 +11917,8 @@ bool moe_win_experts(int gu_type, int d_type, const MoeWin &w,
+     const int G = w.T * w.k;   // groups at most (the blocks past the real count return at once)
+     const dpct::dim3 ggu((unsigned)(w.n_ff / GU_ROWS), (unsigned)G),
+         gdn((unsigned)(w.n_embd / DOWN_ROWS), (unsigned)G);
+-    if (g_tp_win_phase != 2) switch (gu_type) {
++    if (g_tp_win_phase != 2 && (win_flat() & 2) && gu_type == 22) win_gu_flat<22>(w, s);
++    else if (g_tp_win_phase != 2) switch (gu_type) {
+ /*
+ DPCT1049:153: The work-group size passed to the SYCL kernel may exceed the
+  * limit. To get the device limit, query info::device::max_work_group_size.
+@@ -11857,7 +11950,9 @@ DPCT1049:153: The work-group size passed to the SYCL kernel may exceed the
+ #undef GLMF_WGU
+         default: return false;
+     }
+-    if (g_tp_win_phase != 1) switch (d_type) {   // (tp) phase 2: down + combine only
++    if (g_tp_win_phase != 1 && (win_flat() & 1) && d_type == 18) win_down_flat<18>(w, s);
++    else if (g_tp_win_phase != 1 && (win_flat() & 1) && d_type == 21) win_down_flat<21>(w, s);
++    else if (g_tp_win_phase != 1) switch (d_type) {   // (tp) phase 2: down + combine only
+ #define GLMF_WDN(T)                                                            \
+     case T: {                                                                  \
+                                                                                \
+diff --git a/b/kernels/cuda/glm_q6x.dp.cpp b/src/kernels/cuda/glm_q6x.dp.cpp
+new file mode 100644
+index 0000000..160d99b
+--- /dev/null
++++ b/src/kernels/cuda/glm_q6x.dp.cpp
+@@ -0,0 +1,326 @@
++// glm_q6x.dp.cpp - see glm_q6x.hpp
++#include "strata/kernels/glm_q6x.hpp"
++#include <sycl/ext/intel/esimd.hpp>
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++#include <vector>
++namespace strata::kernels::q6x {
++namespace es = sycl::ext::intel::esimd;
++namespace xmx = sycl::ext::intel::esimd::xmx;
++using dt = xmx::dpas_argument_type;
++constexpr size_t kLo = 2048, kHi = 1024, kSc = 256, kD = 32, kBlk = kLo + kHi + kSc + kD;
++constexpr int kXb = 9;   // a q8_1 block in dwords: two halves (d, the sum), then 32 int8
++
++// where tile t of N lies: each plane of all the tiles in one run (0), or a tile's four planes side by side (Q6X_TILED=1)
++struct At { size_t lo, hi, sc, d; };
++#ifndef Q6X_TILED
++#define Q6X_TILED 1
++#endif
++static inline At at(size_t t, size_t N, size_t SB) {
++#if Q6X_TILED
++    const size_t b = t * SB * kBlk;
++    return {b, b + SB * kLo, b + SB * (kLo + kHi), b + SB * (kLo + kHi + kSc)};
++#else
++    return {t * SB * kLo, N * SB * kLo + t * SB * kHi, N * SB * (kLo + kHi) + t * SB * kSc, N * SB * (kLo + kHi + kSc) + t * SB * kD};
++#endif
++}
++
++bool on() {
++    static const bool v = [] { const char* e = std::getenv("STRATA_GLM_Q6X"); return e != nullptr && std::atoi(e) != 0; }();
++    return v;
++}
++
++static inline uint32_t squeeze4(uint64_t x) {   // 8 bytes' low nibbles -> 32 bits, byte 0 lowest
++    x &= 0x0f0f0f0f0f0f0f0full;
++    x = (x | (x >> 4)) & 0x00ff00ff00ff00ffull;
++    x = (x | (x >> 8)) & 0x0000ffff0000ffffull;
++    return (uint32_t) (x | (x >> 16));
++}
++static inline uint32_t squeeze2(uint64_t x) {   // 8 bytes' low bit pairs -> 16 bits
++    x &= 0x0303030303030303ull;
++    x = (x | (x >> 6)) & 0x000f000f000f000full;
++    x = (x | (x >> 12)) & 0x000000ff000000ffull;
++    return (uint32_t) (x | (x >> 24)) & 0xffffu;
++}
++
++void repack(const uint8_t* src, uint8_t* dst, int64_t n_in, int64_t n_out) {
++    const int64_t SB = n_in / 256, tiles = n_out / 16;
++    const size_t rb = (size_t) SB * 210;
++    std::atomic<int64_t> next{0};
++    const auto work = [&] {
++        for (int64_t t; (t = next.fetch_add(4)) < tiles;)
++            for (int64_t u = t; u < std::min(t + 4, tiles); ++u) {
++                const At a_ = at((size_t) u, (size_t) tiles, (size_t) SB);
++                uint8_t *lo = dst + a_.lo, *hi = dst + a_.hi, *sc = dst + a_.sc, *d = dst + a_.d;
++                for (int r = 0; r < 16; ++r) {
++                    const uint8_t* row = src + ((size_t) u * 16 + r) * rb;
++                    for (int64_t b = 0; b < SB; ++b) {
++                        const uint8_t* o = row + b * 210;
++                        for (int c = 0; c < 8; ++c) {
++                            const int j = c / 4, p = c % 4;
++                            const uint8_t *ql = o + j * 64 + (p & 1) * 32, *qh = o + 128 + j * 32;
++                            uint32_t h[2] = {0, 0};
++                            for (int g = 0; g < 4; ++g) {
++                                uint64_t a, e;
++                                std::memcpy(&a, ql + g * 8, 8);
++                                std::memcpy(&e, qh + g * 8, 8);
++                                const uint32_t lw = squeeze4(p < 2 ? a : a >> 4);
++                                std::memcpy(lo + b * kLo + c * 256 + g * 64 + r * 4, &lw, 4);
++                                h[g / 2] |= squeeze2(e >> (2 * p)) << (16 * (g & 1));
++                            }
++                            for (int g = 0; g < 2; ++g) {
++                                h[g] ^= 0xaaaaaaaau;
++                                std::memcpy(hi + b * kHi + c * 128 + g * 64 + r * 4, &h[g], 4);
++                            }
++                        }
++                        for (int i = 0; i < 16; ++i) sc[b * kSc + i * 16 + r] = o[192 + i];
++                        std::memcpy(d + b * kD + r * 2, o + 208, 2);
++                    }
++                }
++            }
++    };
++    const int nt = std::max(1, std::min(20, (int) std::thread::hardware_concurrency()));
++    std::vector<std::thread> th;
++    for (int i = 1; i < nt; ++i) th.emplace_back(work);
++    work();
++    for (auto& t : th) t.join();
++}
++
++struct Batch {
++    glmf::MvJob j[glmf::kMaxMvJobs];
++    int end[glmf::kMaxMvJobs];   // tiles through job i
++    int n;
++    const int* skip;
++};
++
++// the jobs as a launch hands them over: J of them (n rounded up), every field reached by a constant index, so a thread
++// picks its job in registers.  Captured as an array of MvJob it was copied byte by byte: ~3,300 instructions a thread
++template <int J> struct Few {
++    uint64_t a[J][8];
++    int end[J];
++    const int* skip;
++};
++template <int J> static Few<J> few(const Batch& B) {
++    Few<J> F;
++    F.skip = B.skip;
++    for (int i = 0; i < J; ++i) {
++        const glmf::MvJob& j = B.j[std::min(i, B.n - 1)];
++        F.a[i][0] = (uint64_t) j.w;
++        F.a[i][1] = (uint64_t) j.xq;
++        F.a[i][2] = (uint64_t) j.y;
++        F.a[i][3] = (uint64_t) j.bias;
++        F.a[i][4] = (uint64_t) (int64_t) j.xq_cstride;
++        F.a[i][5] = (uint64_t) (int64_t) j.y_cstride;
++        uint32_t al;
++        std::memcpy(&al, &j.alpha, 4);
++        F.a[i][6] = (uint64_t) al | (uint64_t) (uint32_t) j.ncol << 32;
++        F.a[i][7] = (uint64_t) (uint32_t) (j.n_in / 256) | (uint64_t) (uint32_t) (j.n_out / 16) << 32;
++        F.end[i] = B.end[std::min(i, B.n - 1)];
++    }
++    return F;
++}
++
++// one thread = 16 rows of one job x (NG x G) columns; `cg` threads side by side share a tile's columns between them (they
++// read the same weights at the same time).  A padding column re-reads the last one and is not stored.
++template <int G, int NG, int J, int P> static void launch_j(const Batch& B, int tiles, int cg, sycl::queue& q) {
++    const Few<J> F = few<J>(B);
++    q.parallel_for(sycl::nd_range<1>((size_t) tiles * cg * P, P), [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
++        if constexpr (P > 1) es::slm_init<P * 64 * G * NG>();
++        if (F.skip != nullptr) {
++            es::simd<int, 1> f = es::block_load<int, 1>(F.skip);
++            if (f[0] != 0) return;
++        }
++        constexpr int NC = G * NG;
++        const int gid = (int) it.get_group(0), me = (int) it.get_local_id(0), id = gid / cg, c0 = (gid % cg) * NC;
++        es::simd<uint64_t, 8> v0;
++        int first = 0;
++#pragma unroll
++        for (int j = 0; j < J; ++j) {
++            es::simd<uint64_t, 8> u;
++#pragma unroll
++            for (int i = 0; i < 8; ++i) u[i] = F.a[j][i];
++            if (j == 0) v0 = u;
++            else {
++                const bool mine = id >= F.end[j - 1];
++                v0.merge(u, es::simd_mask<8>((unsigned short) mine));
++                first = mine ? F.end[j - 1] : first;
++            }
++        }
++        const uint8_t *w0 = (const uint8_t*) (uint64_t) v0[0], *x = (const uint8_t*) (uint64_t) v0[1];
++        float* y = (float*) (uint64_t) v0[2];
++        const float* bias = (const float*) (uint64_t) v0[3];
++        const int64_t xs = (int64_t) (uint64_t) v0[4], ys = (int64_t) (uint64_t) v0[5];
++        es::simd<uint32_t, 4> v6 = v0.template select<2, 1>(6).template bit_cast_view<uint32_t>();
++        const float alpha = sycl::bit_cast<float>((uint32_t) v6[0]);
++        const int ncol = (int) v6[1], SB = (int) v6[2], nt = (int) v6[3], t = id - first;
++        const At a_ = at((size_t) t, (size_t) nt, (size_t) SB);
++        const uint8_t *lo = w0 + a_.lo, *hi = w0 + a_.hi, *sc = w0 + a_.sc, *d = w0 + a_.d;
++        es::simd<float, 16 * NC> acc = 0.0f;
++        const int per = SB / P;
++        for (int b = me * per; b < (me + 1) * per; ++b) {
++            es::simd<uint8_t, 2048> L;
++            es::simd<uint8_t, 1024> H;
++            for (int i = 0; i < 4; ++i) L.template select<512, 1>(i * 512) = es::block_load<uint8_t, 512>(lo + b * kLo + i * 512, es::properties{es::alignment<64>});
++            for (int i = 0; i < 2; ++i) H.template select<512, 1>(i * 512) = es::block_load<uint8_t, 512>(hi + b * kHi + i * 512, es::properties{es::alignment<64>});
++            es::simd<int8_t, 256> S = es::block_load<int8_t, 256>((const int8_t*) (sc + b * kSc), es::properties{es::alignment<64>});
++            es::simd<float, 16> dd = es::block_load<sycl::half, 16>((const sycl::half*) (d + b * kD), es::properties{es::alignment<32>});
++            for (int g = 0; g < NG; ++g) {
++                es::simd<uint32_t, 72 * G> X;
++                for (int c = 0; c < G; ++c) {
++                    const int cc = c0 + g * G + c < ncol ? c0 + g * G + c : ncol - 1;
++                    const uint32_t* p = (const uint32_t*) (x + cc * xs) + b * 8 * kXb;
++                    X.template select<64, 1>(c * 72) = es::block_load<uint32_t, 64>(p, es::properties{es::alignment<4>});
++                    X.template select<8, 1>(c * 72 + 64) = es::block_load<uint32_t, 8>(p + 64, es::properties{es::alignment<4>});
++                }
++                es::simd<float, 16 * G> f = 0.0f;
++                for (int k = 0; k < 8; ++k) {
++                    // a repeat takes 32 inputs; two repeats a column, one a scale group (the other's inputs 0)
++                    es::simd<uint32_t, 16 * G> a = 0;
++                    for (int c = 0; c < G; ++c) {
++                        a.template select<4, 1>(c * 16) = X.template select<4, 1>(c * 72 + k * kXb + 1);
++                        a.template select<4, 1>(c * 16 + 12) = X.template select<4, 1>(c * 72 + k * kXb + 5);
++                    }
++                    es::simd<int8_t, 64 * G> A = a.template bit_cast_view<int8_t>();
++                    es::simd<uint8_t, 256> bl = L.template select<256, 1>(k * 256);
++                    es::simd<uint8_t, 128> bh = H.template select<128, 1>(k * 128);
++                    es::simd<int, 32 * G> r0 = xmx::dpas<8, 2 * G, int, uint8_t, int8_t, dt::u4, dt::s8>(bl, A);
++                    es::simd<int, 32 * G> r1 = xmx::dpas<8, 2 * G, int, uint8_t, int8_t, dt::s2, dt::s8>(bh, A);
++                    r0 += r1 << 4;
++                    es::simd<short, 16> s0 = S.template select<16, 1>(k * 32), s1 = S.template select<16, 1>(k * 32 + 16);
++                    for (int c = 0; c < G; ++c) {
++                        es::simd<int, 16> z = r0.template select<16, 1>(c * 32) * s0;
++                        z += r0.template select<16, 1>(c * 32 + 16) * s1;
++                        es::simd<float, 16> zf = z;
++                        es::simd<sycl::half, 2> h2 = X.template select<1, 1>(c * 72 + k * kXb).template bit_cast_view<sycl::half>();
++                        es::simd<float, 2> dx = h2;
++                        const float dxs = dx[0];
++                        f.template select<16, 1>(c * 16) += zf * dxs;
++                    }
++                }
++                for (int c = 0; c < G; ++c) {
++                    es::simd<float, 16> v = f.template select<16, 1>(c * 16);
++                    acc.template select<16, 1>((g * G + c) * 16) += v * dd;
++                }
++            }
++        }
++        if constexpr (P > 1) {   // the strip's other threads' sums, in their order
++            for (int c = 0; c < NC; ++c) {
++                es::simd<float, 16> v = acc.template select<16, 1>(c * 16);
++                es::slm_block_store<float, 16>((uint32_t) (me * NC + c) * 64, v);
++            }
++            es::barrier();
++            if (me != 0) return;
++            for (int o = 1; o < P; ++o)
++                for (int c = 0; c < NC; ++c) acc.template select<16, 1>(c * 16) += es::slm_block_load<float, 16>((uint32_t) (o * NC + c) * 64);
++        }
++        es::simd<float, 16> bs = 0.0f;
++        if (bias != nullptr) bs = es::block_load<float, 16>(bias + (size_t) t * 16, es::properties{es::alignment<4>});
++        for (int c = 0; c < NC; ++c) {
++            if (c0 + c >= ncol) break;
++            es::simd<float, 16> v = acc.template select<16, 1>(c * 16);
++            v = v * alpha + bs;
++            es::block_store<float, 16>(y + (c0 + c) * ys + (size_t) t * 16, v, es::properties{es::alignment<4>});
++        }
++    });
++}
++
++static int share(int n_in) {   // threads a strip, by the row length alone
++    static const bool v = [] { const char* e = std::getenv("STRATA_GLM_Q6X_SH"); return e != nullptr && std::atoi(e) != 0; }();
++    return !v ? 1 : n_in % 1024 == 0 ? 4 : n_in % 512 == 0 ? 2 : 1;
++}
++template <int G, int NG, int P> static void launch_p(const Batch& B, int tiles, int cg, sycl::queue& q) {
++    if (B.n == 1) launch_j<G, NG, 1, P>(B, tiles, cg, q);
++    else if (B.n == 2) launch_j<G, NG, 2, P>(B, tiles, cg, q);
++    else if (B.n <= 4) launch_j<G, NG, 4, P>(B, tiles, cg, q);
++    else launch_j<G, NG, 8, P>(B, tiles, cg, q);
++}
++template <int G, int NG> static void launch(const Batch& B, int tiles, int cg, sycl::queue& q) {
++    switch (share(B.j[0].n_in)) {
++        case 4: launch_p<G, NG, 4>(B, tiles, cg, q); break;
++        case 2: launch_p<G, NG, 2>(B, tiles, cg, q); break;
++        default: launch_p<G, NG, 1>(B, tiles, cg, q); break;
++    }
++}
++
++bool mv(const glmf::MvJob* jobs, int n, const int* skip, sycl::queue& q) {
++    for (int i = 0; i < n; ++i)
++        if (jobs[i].type != kType || !packable(jobs[i].n_in, jobs[i].n_out) || jobs[i].xq == nullptr || jobs[i].ncol < 1 ||
++            jobs[i].ncol > glmf::kMaxMvCols)
++            return false;
++    // five or more columns: one thread for up to eight of them (0), or two and more threads a tile (1); default by the rows
++    static const int cgm = [] { const char* e = std::getenv("STRATA_GLM_Q6X_CG"); return e != nullptr ? std::atoi(e) : -1; }();
++    for (int sh = 1; sh <= 4; sh *= 2)   // (and jobs of different share-outs)
++    for (int w = 1; w <= glmf::kMaxMvCols; ++w) {   // jobs of different column counts go in launches of their own
++        Batch B{};
++        B.skip = skip;
++        int tiles = 0;
++        for (int i = 0; i < n; ++i) {
++            if (jobs[i].ncol != w || share(jobs[i].n_in) != sh) continue;
++            B.j[B.n] = jobs[i];
++            tiles += jobs[i].n_out / 16;
++            B.end[B.n++] = tiles;
++        }
++        if (B.n == 0) continue;
++        const bool split = cgm >= 0 ? cgm != 0 : tiles < 768;
++        if (w > 4 && w <= 8 && !split) {
++            if (w <= 6) launch<3, 2>(B, tiles, 1, q);
++            else launch<4, 2>(B, tiles, 1, q);
++            continue;
++        }
++        const int cg = split ? (w + 2) / 3 : (w + 3) / 4;   // few rows: a thread of four columns is slow (180 us against 105 for three)
++        switch ((w + cg - 1) / cg) {
++            case 1: launch<1, 1>(B, tiles, cg, q); break;
++            case 2: launch<2, 1>(B, tiles, cg, q); break;
++            case 3: launch<3, 1>(B, tiles, cg, q); break;
++            default: launch<4, 1>(B, tiles, cg, q); break;
++        }
++    }
++    return true;
++}
++
++// one thread = one super-block of one tile: 16 rows x 256 values
++void dequant_f16(const void* w, int64_t n_out, int64_t row0, int64_t rows, int64_t n_in, uint16_t* out, sycl::queue& q) {
++    if (row0 % 16 != 0 || !packable(n_in, rows) || !packable(n_in, n_out) || row0 + rows > n_out) {
++        std::fprintf(stderr, "q6x: dequant of rows %lld + %lld x %lld\n", (long long) row0, (long long) rows, (long long) n_in);
++        std::exit(1);
++    }
++    const int SB = (int) (n_in / 256);
++    const uint8_t* base = (const uint8_t*) w;
++    const size_t N = (size_t) (n_out / 16), t0 = (size_t) (row0 / 16);
++    q.parallel_for(sycl::nd_range<1>((size_t) (rows / 16) * SB, 1), [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
++        const int id = (int) it.get_global_id(0), t = id / SB, b = id % SB;
++        const At a_ = at(t0 + (size_t) t, N, (size_t) SB);
++        const uint8_t *lo = base + a_.lo, *hi = base + a_.hi, *sc = base + a_.sc, *d = base + a_.d;
++        es::simd<float, 16> dd = es::block_load<sycl::half, 16>((const sycl::half*) (d + b * kD), es::properties{es::alignment<32>});
++        es::simd<int8_t, 256> S = es::block_load<int8_t, 256>((const int8_t*) (sc + b * kSc), es::properties{es::alignment<64>});
++        es::simd<uint32_t, 512> L;
++        es::simd<uint32_t, 256> H;
++        for (int i = 0; i < 4; ++i) L.template select<128, 1>(i * 128) = es::block_load<uint32_t, 128>((const uint32_t*) (lo + b * kLo + i * 512), es::properties{es::alignment<64>});
++        for (int i = 0; i < 2; ++i) H.template select<128, 1>(i * 128) = es::block_load<uint32_t, 128>((const uint32_t*) (hi + b * kHi + i * 512), es::properties{es::alignment<64>});
++        const es::simd<uint32_t, 8> s4(0, 4), s2(0, 2);
++        for (int r = 0; r < 16; ++r) {
++            es::simd<sycl::half, 256> o;
++            const float dr = dd[r];
++            for (int c = 0; c < 8; ++c)
++                for (int g = 0; g < 4; ++g) {
++                    const uint32_t lw = L[c * 64 + g * 16 + r], hw = H[c * 32 + (g / 2) * 16 + r] >> (16 * (g & 1));
++                    es::simd<uint32_t, 8> lv(lw), hv(hw);
++                    es::simd<uint32_t, 8> l8 = (lv >> s4) & 15u, h8 = ((hv >> s2) & 3u) ^ 2u;
++                    es::simd<uint32_t, 8> u8 = l8 | (h8 << 4);
++                    es::simd<int, 8> v = u8;
++                    v -= 32;
++                    es::simd<float, 8> fv = v;
++                    const float ds = dr * (float) (int) S[c * 32 + (g / 2) * 16 + r];
++                    es::simd<float, 8> z = fv * ds;
++                    es::simd<sycl::half, 8> zh = z;
++                    o.template select<8, 1>(c * 32 + g * 8) = zh;
++                }
++            es::block_store<sycl::half, 256>((sycl::half*) out + ((size_t) t * 16 + r) * n_in + b * 256, o, es::properties{es::alignment<16>});
++        }
++    });
++}
++}  // namespace strata::kernels::q6x
+diff --git a/src/prefill/moe_mmq_sycl.cpp b/src/prefill/moe_mmq_sycl.cpp
+index ff2edca..39813a4 100755
+--- a/src/prefill/moe_mmq_sycl.cpp
++++ b/src/prefill/moe_mmq_sycl.cpp
+@@ -13,6 +13,7 @@
+ #include <vector>
+ 
+ extern "C" int maya_fg_type_ok(int type);
++extern "C" void maya_fg_set_src(const int* ids, const void* h, long long ld);
+ extern "C" int maya_fg_grouped(void* queue, int type, const void* w, size_t stride, const float* x, float* dst,
+                                const int64_t* offs, int64_t n_as, int64_t M, int64_t K);
+ 
+@@ -62,7 +63,12 @@ void Context::run(const Product& p, void* stream) {
+     float* dst = p.dst + (size_t) a * (size_t) M;   // the caller's dst is placed for absolute rows
+     std::vector<int64_t> offs((size_t) p.n + 1);
+     for (int i = 0; i <= p.n; ++i) offs[(size_t) i] = (int64_t) hb[(size_t) i] - a;
+-    if (maya_fg_grouped(stream, p.type, p.w, p.expert_bytes, x, dst, offs.data(), p.n, M, K)) return;
++    const bool from = p.src_ids != nullptr || p.src_h != nullptr || p.src_ld > 0;   // (tp7)
++    if (from) maya_fg_set_src(p.src_ids, p.src_h, p.src_ld);
++    const int took = maya_fg_grouped(stream, p.type, p.w, p.expert_bytes, x, dst, offs.data(), p.n, M, K);
++    if (from) maya_fg_set_src(nullptr, nullptr, 0);
++    if (took) return;
++    if (from) unported("mmq::run piece by piece from unsorted rows (STRATA_GLM_PF_PACK1 needs STRATA_GLM_ROWS_ANY=1)");
+     // declined (an expert set wider than 64 rows an expert on average): each expert alone, 64 rows at a time
+     for (int e = 0; e < p.n; ++e)
+         for (int64_t r0 = offs[(size_t) e]; r0 < offs[(size_t) e + 1]; r0 += kPieceRows) {
