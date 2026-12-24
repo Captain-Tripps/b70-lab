@@ -1,7 +1,7 @@
 # DeepSeek V4.1 Flash kernels for 4x Arc Pro B70 (live on Linux 2026-12-23)
 
 The hand-written ESIMD kernels behind the [Linux DeepSeek numbers](../../../linux-port/#deepseek-v41-flash-ds4): ten-prompt average
-117 tok/s, ~3,000 tok/s reading a 32k prompt, 407k tokens to the first word in 112-113 s.
+117 tok/s, ~4,030 tok/s reading a 32k prompt, 407k tokens to the first word in 83 s.
 
 **Not a build.** These files are included by a SYCL port of Project Maya's `ds4` engine, and that ported engine is not in this repo yet.
 They are here to read, reuse and check against the numbers.
@@ -12,6 +12,7 @@ Maya-XS IQ1_S / IQ2_XXS weights. Another model or card count needs its own const
 | File | What it does | Switch | Result |
 |---|---|---|---|
 | `ds4_busy.inc`, `ds4_busy_api.inc` | All busy experts of a prompt layer in one job, weights unpacked once for up to 64 rows (128 on the way down) | `DS4_BUSY1=1` | Reading +4.7% at 32.5k, +6% at 8.4k. Within 4e-4 of the old path |
+| the same two files | FP16 lookup tables and rows read once a team (gate / up) | `DS4_BUSY_TAB=3` | Gate / up at 64 rows: 5,370 -> 3,703 us in a bench, same bytes. Live since update 6 |
 | `ds4_ixx.inc` | Index search scores on the matrix units | `DS4_IX_X=1` | 744 -> 81 us at 200k keys, two tokens. Exact |
 | `ds4_ixp.inc` | Index search top-k, one job a row | `DS4_IX_P=1` | 178 -> 121 us. Exact |
 | `ds4_sax.inc` | Sparse attention of a writing step in one job | `DS4_SA_X=1` | 83-106 -> about 30 us a layer. Not bit-identical, worst head 2.1e-05 off |

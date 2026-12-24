@@ -56,6 +56,87 @@ SYCL_ESIMD_FUNCTION inline void unpack(es::simd<uint32_t, 16> q4, es::simd<uint3
         }
     }
 }
+// (own53) entry s * 2048 + j: the eight 8 t + (s ? -1 : 1) of code j, FP16
+inline int tab16() { static const int v = [] { const char* e = std::getenv("DS4_BUSY_TAB"); return e != nullptr ? std::atoi(e) : 0; }(); return v; }
+inline const uint32_t* half_table(const sycl::queue& q) {
+    static uint32_t host[4096 * 4];
+    static const bool made = [] {
+        for (int sg = 0; sg < 2; ++sg) for (int j = 0; j < 2048; ++j) for (int i = 0; i < 8; i += 2) {
+            uint32_t w = 0;
+            for (int o = 0; o < 2; ++o) {
+                const int c = i + o, nib = c < 4 ? 2 * c : 2 * (c - 4) + 1;
+                const sycl::half v = (sycl::half) (float) (8 * ((int) ((iq1s_grid_gpu[j] >> (4 * nib)) & 15u) - 1) + (sg ? -1 : 1));
+                w |= (uint32_t) sycl::bit_cast<uint16_t>(v) << (16 * o);
+            }
+            host[(sg * 2048 + j) * 4 + i / 2] = w;
+        }
+        return true;
+    }();
+    (void) made;
+    return ds4_dev_table(host, q);
+}
+SYCL_ESIMD_FUNCTION inline void load_half(const uint32_t* t, int id) {
+    constexpr int SH = 16384 / kTH;
+    for (int j = id * SH; j < (id + 1) * SH; j += 64) es::slm_block_store<uint32_t, 64>(j * 4, es::block_load<uint32_t, 64>(t + j));
+    es::barrier();
+}
+SYCL_ESIMD_FUNCTION inline void unpack16(es::simd<uint32_t, 16> q4, es::simd<uint32_t, 16> h1, es::simd<float, 16> d8,
+                                         es::simd_view<es::simd<sycl::half, 512>, es::region1d_t<sycl::half, 512, 1>> B) {
+    es::simd<float, 16> scf = d8 * es::simd<float, 16>(((h1 >> 11) & 14u) + 1u);
+    es::simd<sycl::half, 16> sch = scf;
+    es::simd<sycl::half, 32> sc;
+    sc.template select<16, 2>(0) = sch; sc.template select<16, 2>(1) = sch;
+    const es::simd<uint32_t, 16> sg = (h1 >> 15) << 15;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+        es::simd<uint32_t, 16> ix = (((q4 >> (8 * l)) & 255u) << 4) | (((h1 >> (3 * l)) & 7u) << 12) | sg;
+        es::simd<uint32_t, 64> g = es::slm_gather<uint32_t, 64, 4>(ix);
+        auto gh = g.template bit_cast_view<sycl::half>();
+#pragma unroll
+        for (int p = 0; p < 4; ++p) B.template select<32, 1>((l * 4 + p) * 32) = gh.template select<32, 1>(p * 32) * sc;
+    }
+}
+// (own54) entry j: the eight 8 t of code j, FP16; and the rows of a block, one read a team
+inline const uint32_t* eight_table(const sycl::queue& q) {
+    static uint32_t host[2048 * 4];
+    static const bool made = [] {
+        for (int j = 0; j < 2048; ++j) for (int i = 0; i < 8; i += 2) {
+            uint32_t w = 0;
+            for (int o = 0; o < 2; ++o) {
+                const int c = i + o, nib = c < 4 ? 2 * c : 2 * (c - 4) + 1;
+                w |= (uint32_t) sycl::bit_cast<uint16_t>((sycl::half) (float) (8 * ((int) ((iq1s_grid_gpu[j] >> (4 * nib)) & 15u) - 1))) << (16 * o);
+            }
+            host[j * 4 + i / 2] = w;
+        }
+        return true;
+    }();
+    (void) made;
+    return ds4_dev_table(host, q);
+}
+constexpr int oRows = 32768;
+template <int TM> SYCL_ESIMD_FUNCTION inline void load_eight(const uint32_t* t, int id) {
+    for (int j = id * 64; j < 8192; j += 64 * TM) es::slm_block_store<uint32_t, 64>(j * 4, es::block_load<uint32_t, 64>(t + j));
+    es::barrier();
+}
+SYCL_ESIMD_FUNCTION inline void unpack8(es::simd<uint32_t, 16> q4, es::simd<uint32_t, 16> h1, es::simd<float, 16> d8,
+                                        es::simd_view<es::simd<sycl::half, 512>, es::region1d_t<sycl::half, 512, 1>> B) {
+    es::simd<float, 16> scf = d8 * es::simd<float, 16>(((h1 >> 11) & 14u) + 1u);
+    es::simd<sycl::half, 16> sch = scf;
+    es::simd<uint16_t, 16> sg = (h1 >> 15) << 15, nb = sch.template bit_cast_view<uint16_t>();
+    nb ^= sg;
+    es::simd<sycl::half, 16> nsh = nb.template bit_cast_view<sycl::half>();
+    es::simd<sycl::half, 32> sc, ns;
+    sc.template select<16, 2>(0) = sch; sc.template select<16, 2>(1) = sch;
+    ns.template select<16, 2>(0) = nsh; ns.template select<16, 2>(1) = nsh;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+        es::simd<uint32_t, 16> ix = (((q4 >> (8 * l)) & 255u) << 4) | (((h1 >> (3 * l)) & 7u) << 12);
+        es::simd<uint32_t, 64> g = es::slm_gather<uint32_t, 64, 4>(ix);
+        auto gh = g.template bit_cast_view<sycl::half>();
+#pragma unroll
+        for (int p = 0; p < 4; ++p) B.template select<32, 1>((l * 4 + p) * 32) = gh.template select<32, 1>(p * 32) * sc + ns;
+    }
+}
 // (own43) IQ2_XXS: the grid (256 x 8 bytes) at 0, the signs (128 x 8 bytes) at 2048
 SYCL_ESIMD_FUNCTION inline void load_xxs(const uint32_t* grid, const uint32_t* sign, int id) {
     if (id < 8) es::slm_block_store<uint32_t, 64>(id * 256, es::block_load<uint32_t, 64>(grid + id * 64));
@@ -91,20 +172,38 @@ inline Surf surf(const uint16_t* x, int cols, int rows) {   // (a 2D read's base
     return f;
 }
 using Acc = es::simd<float, 128>;
+// a block's rows (KN tiles of 32 columns from column x) for np rows into SLM: the team's threads a tile each, in turn
+template <int TM> SYCL_ESIMD_FUNCTION inline void share_rows(const Surf& f, int x, int row, int np, int KN, int id) {
+    es::barrier();   // (everybody done with the last block's)
+    const int nm = (np + 7) / 8;
+    for (int j = id; j < KN * nm; j += TM) {
+        const int m = j / KN, k = j % KN;
+        es::simd<sycl::half, 256> A = es::load_2d<sycl::half, 16, 8, 2>(f.p, f.w, f.h, f.pitch, f.x0 + x + k * 32, row + 8 * m);
+        auto u = A.template bit_cast_view<uint32_t>(); const int at = oRows + (m * 8 + k) * 512;
+        es::slm_block_store<uint32_t, 64>(at, u.template select<64, 1>(0)); es::slm_block_store<uint32_t, 64>(at + 256, u.template select<64, 1>(64));
+    }
+    es::barrier();
+}
+SYCL_ESIMD_FUNCTION inline es::simd<sycl::half, 256> shared_row(int m, int k) {
+    es::simd<sycl::half, 256> A; auto u = A.template bit_cast_view<uint32_t>(); const int at = oRows + (m * 8 + k) * 512;
+    u.template select<64, 1>(0) = es::slm_block_load<uint32_t, 64>(at); u.template select<64, 1>(64) = es::slm_block_load<uint32_t, 64>(at + 256);
+    return A;
+}
 SYCL_ESIMD_FUNCTION inline Acc mad(Acc c, es::simd<sycl::half, 256> B, es::simd<sycl::half, 128> A) {
     return xm::dpas<8, 8, float, float, sycl::half, sycl::half>(c, B, A);
 }
-void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D, int FF, size_t t0, size_t t1, float limit,
+template <int H>
+void gate_up_t(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D, int FF, size_t t0, size_t t1, float limit,
              uint16_t* h, dpct::queue_ptr s) {
-    const uint32_t* tab = code_table(*s);
+    const uint32_t* tab = H == 2 ? eight_table(*s) : H ? half_table(*s) : code_table(*s); constexpr int TM = H == 2 ? 12 : kTH;
     const Surf f = surf(x, D, rows);
     const int NW = FF / 16, rb = D / 256 * 50, NT = D / 1024, all = n_ent * NW;   // (own42)
-    s->parallel_for(sycl::nd_range<1>((size_t) (all + kTH - 1) / kTH * kTH, kTH),
+    s->parallel_for(sycl::nd_range<1>((size_t) (all + TM - 1) / TM * TM, TM),
                     sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
                     [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
-        es::slm_init<16384>();
+        es::slm_init<H ? 65536 : 16384>();
         const int id = (int) it.get_local_id(0), gl = (int) it.get_global_id(0), en = gl / NW, tl = gl % NW;
-        load_codes(tab, id);
+        if constexpr (H == 2) load_eight<TM>(tab, id); else if constexpr (H) load_half(tab, id); else load_codes(tab, id);
         if (gl >= all) return;
         es::simd<uint32_t, 4> ev = es::block_load<uint32_t, 4>((const uint32_t*) (ents + en), es::properties{es::alignment<4>});
         const uint8_t* blob = (const uint8_t*) (((unsigned long long) (uint32_t) ev[1] << 32) | (uint32_t) ev[0]);
@@ -120,6 +219,7 @@ void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D,
 #pragma unroll
             for (int r = 0; r < 2; ++r) dw[r] = xg::rows16<2>(wr[r] + ct * 200 + 192, rb);
             for (int b = 0; b < 4; ++b) {
+                if constexpr (H == 2) share_rows<TM>(f, (ct * 4 + b) * 256, row, np, 8, id);
                 es::simd<uint32_t, 128> qs[2]; es::simd<uint32_t, 64> qh[2]; es::simd<float, 16> d8[2];
 #pragma unroll
                 for (int r = 0; r < 2; ++r) {
@@ -135,13 +235,14 @@ void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D,
                     for (int r = 0; r < 2; ++r) {
                         es::simd<uint32_t, 16> q4 = qs[r].template select<16, 1>(k * 16);
                         es::simd<uint32_t, 16> h1 = (qh[r].template select<16, 1>((k >> 1) * 16) >> (16 * (k & 1))) & 0xffffu;
-                        unpack(q4, h1, d8[r], B[r].template select<512, 1>(0));
+                        if constexpr (H == 2) unpack8(q4, h1, d8[r], B[r].template select<512, 1>(0)); else if constexpr (H) unpack16(q4, h1, d8[r], B[r].template select<512, 1>(0)); else unpack(q4, h1, d8[r], B[r].template select<512, 1>(0));
                     }
                     const int kx = ((ct * 4 + b) * 8 + k) * 32;
 #pragma unroll
                     for (int m = 0; m < 8; ++m) {
                         if (8 * m < np) {
-                            es::simd<sycl::half, 256> A = es::load_2d<sycl::half, 16, 8, 2>(f.p, f.w, f.h, f.pitch, f.x0 + kx, row + 8 * m);
+                            es::simd<sycl::half, 256> A;
+                            if constexpr (H == 2) A = shared_row(m, k); else A = es::load_2d<sycl::half, 16, 8, 2>(f.p, f.w, f.h, f.pitch, f.x0 + kx, row + 8 * m);
 #pragma unroll
                             for (int r = 0; r < 2; ++r) {
                                 acc[r][m] = mad(acc[r][m], B[r].template select<256, 1>(0), A.template select<128, 1>(0));
@@ -168,20 +269,24 @@ void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D,
         }
     });
 }
-template <int NB, int T, int M, bool TL = false, bool X2 = false>   // (own42: TL a quarter block after the NB)
-void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t t2, float* y, dpct::queue_ptr s) {
+void gate_up(const BusyEnt* ents, int n_ent, const uint16_t* x, int rows, int D, int FF, size_t t0, size_t t1, float limit, uint16_t* h, dpct::queue_ptr s) {
+    if (tab16() >= 2 && FF / 16 % 12 == 0) gate_up_t<2>(ents, n_ent, x, rows, D, FF, t0, t1, limit, h, s);   // (a team: one expert)
+    else if (tab16()) gate_up_t<1>(ents, n_ent, x, rows, D, FF, t0, t1, limit, h, s); else gate_up_t<0>(ents, n_ent, x, rows, D, FF, t0, t1, limit, h, s);
+}
+template <int NB, int T, int M, bool TL, bool X2, int H>   // (own42: TL a quarter block after the NB)
+void down2_t(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t t2, float* y, dpct::queue_ptr s) {
     constexpr int D = 5120, FF = NB * 256 + (TL ? 64 : 0), BU = X2 ? 33 : 25, RU = NB * BU + (TL ? (X2 ? 9 : 7) : 0), NG = D / 16 / T / kTH;
     static_assert(NG * T * kTH * 16 == D);
-    const uint32_t* tab = X2 ? nullptr : code_table(*s);
+    const uint32_t* tab = X2 ? nullptr : H == 2 ? eight_table(*s) : H ? half_table(*s) : code_table(*s);
     const uint32_t* grid = X2 ? (const uint32_t*) ds4_dev_table(iq2xxs_grid, *s) : nullptr;
     const uint32_t* sign = X2 ? xd::sign_table(*s) : nullptr;
     const Surf f = surf(hx, FF, rows);
     s->parallel_for(sycl::nd_range<1>((size_t) n_ent * NG * kTH, kTH),
                     sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
                     [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
-        es::slm_init<16384>();
+        es::slm_init<H ? 65536 : 16384>();
         const int gi = (int) it.get_group(0), id = (int) it.get_local_id(0), tl = ((gi % NG) * kTH + id) * T;
-        if constexpr (X2) load_xxs(grid, sign, id); else load_codes(tab, id);
+        if constexpr (X2) load_xxs(grid, sign, id); else if constexpr (H == 2) load_eight<kTH>(tab, id); else if constexpr (H) load_half(tab, id); else load_codes(tab, id);
         es::simd<uint32_t, 4> ev = es::block_load<uint32_t, 4>((const uint32_t*) (ents + gi / NG), es::properties{es::alignment<4>});
         const uint8_t* blob = (const uint8_t*) (((unsigned long long) (uint32_t) ev[1] << 32) | (uint32_t) ev[0]);
         const int row = (int) (uint32_t) ev[2], np = (int) (uint32_t) ev[3];
@@ -216,11 +321,12 @@ void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t 
                     else w[t].template select<25, 16>(r) = u.template select<25, 1>(0);
                     }
                 }
+            if constexpr (H == 2) share_rows<kTH>(f, b * 256, row, np, tb ? 2 : 8, id);
             for (int k = 0; k < (tb ? 2 : 8); ++k) {
                 es::simd<sycl::half, 256> A[M];
 #pragma unroll
                 for (int m = 0; m < M; ++m)
-                    if (8 * m < np) A[m] = es::load_2d<sycl::half, 16, 8, 2>(f.p, f.w, f.h, f.pitch, f.x0 + (b * 8 + k) * 32, row + 8 * m);
+                    if (8 * m < np) { if constexpr (H == 2) A[m] = shared_row(m, k); else A[m] = es::load_2d<sycl::half, 16, 8, 2>(f.p, f.w, f.h, f.pitch, f.x0 + (b * 8 + k) * 32, row + 8 * m); }
 #pragma unroll
                 for (int t = 0; t < T; ++t) {
                     es::simd<uint16_t, 16> d16 = w[t].template select<16, 1>(0);
@@ -234,7 +340,7 @@ void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t 
                     } else {
                     es::simd<uint32_t, 16> lo = w[t].template select<16, 1>((1 + 2 * k) * 16), hi = w[t].template select<16, 1>((2 + 2 * k) * 16),
                                            h1 = w[t].template select<16, 1>((H1 + k) * 16);
-                    unpack(lo | (hi << 16), h1, d8, B.template select<512, 1>(0));
+                    if constexpr (H == 2) unpack8(lo | (hi << 16), h1, d8, B.template select<512, 1>(0)); else if constexpr (H) unpack16(lo | (hi << 16), h1, d8, B.template select<512, 1>(0)); else unpack(lo | (hi << 16), h1, d8, B.template select<512, 1>(0));
                     }
 #pragma unroll
                     for (int m = 0; m < M; ++m)
@@ -252,6 +358,12 @@ void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t 
                 for (int i = 0; i < 8 && 8 * m + i < np; ++i)
                     es::block_store<float, 16>(y + (size_t) (row + 8 * m + i) * D + (tl + t) * 16, acc[t * M + m].template select<16, 1>(i * 16));
     });
+}
+template <int NB, int T, int M, bool TL = false, bool X2 = false>
+void down2(const BusyEnt* ents, int n_ent, const uint16_t* hx, int rows, size_t t2, float* y, dpct::queue_ptr s) {
+    if constexpr (M == 8) if (tab16() == 2) { down2_t<NB, T, M, TL, X2, 2>(ents, n_ent, hx, rows, t2, y, s); return; }
+    if constexpr (!X2) if (tab16()) { down2_t<NB, T, M, TL, X2, 1>(ents, n_ent, hx, rows, t2, y, s); return; }
+    down2_t<NB, T, M, TL, X2, 0>(ents, n_ent, hx, rows, t2, y, s);
 }
 // the entries on the card: a ring of slots in host memory, copied over in order (the host waits for the routing at every
 // layer, so far fewer than a ring's launches are ever behind)

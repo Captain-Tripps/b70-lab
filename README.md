@@ -26,7 +26,7 @@ Before 2026-09-30 the box had 2 B70s and a Ryzen CPU. Numbers from that period a
 
 **Windows vs Linux on this box:** [linux-port/](linux-port/). Level Zero on Windows has no peer access between
 the B70s; on Ubuntu every pair peers (~28 GB/s). DeepSeek on Linux runs on all four cards with
-direct card-to-card swaps: ~117 tok/s on ten short prompts, 99 tok/s writing at 64k, ~3,000 tok/s reading (32k prompt), and 407k tokens to the first word in 112-113 s. GLM, Qwen4, and Flash-Next stock match or beat the Windows yardsticks on Ubuntu.
+direct card-to-card swaps: ~117 tok/s on ten short prompts, 99 tok/s writing at 64k, ~4,030 tok/s reading (32k prompt), and 407k tokens to the first word in 83 s. GLM, Qwen4, and Flash-Next stock match or beat the Windows yardsticks on Ubuntu.
 
 **Start with [STATUS.md](STATUS.md)**: one table of every idea tried, with its gain or loss and whether it is
 live, staged, rejected or an open bug. [CHANGELOG.md](CHANGELOG.md) has the dated history.
