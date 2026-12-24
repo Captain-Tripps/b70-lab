@@ -1,4 +1,4 @@
-# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-23)
+# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-24)
 
 The test machine dual-boots **Windows 11** and **Ubuntu** (kernel 7.0, `xe` driver). Same four Arc Pro B70s,
 same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the engines that run on both.
@@ -7,8 +7,9 @@ same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the eng
 reports peer access; host-timed card-to-card memcpy is about **28 GB/s** on Gen4 x16. That opened a real peer
 all-reduce path for DeepSeek's tensor-parallel work. The first try, on two pairs of cards, was slower than host
 memory and was dropped. **Since 2026-12-22 live DeepSeek runs on all four cards at once with direct card-to-card
-swaps** ([below](#four-cards-on-every-layer-2026-12-22)). GLM, Qwen4, and Flash-Next match or beat the Windows
-yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both cards.
+swaps** ([below](#four-cards-on-every-layer-2026-12-22)). GLM runs on two pairs
+of cards since 2026-12-24 ([below](#two-pairs-of-cards-on-glm-2026-12-24)). Qwen4 and Flash-Next match or beat the
+Windows yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both cards.
 
 ## How to read the tables
 
@@ -25,13 +26,33 @@ yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both 
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
 | DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated (two pairs on the same prompts: 74.7 / 72.5). At 64k: **99** tok/s writing, **2,622** tok/s reading (update 3). 407k prompt: **83 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-another-quarter-off-2026-12-23-night) and [long chats](#long-chats-write-faster-2026-12-23) |
 | DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
-| GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served ~45-47 / official drafted 41-47 | CLI animals **~78-79** tok/s (90.5% accept); prompt read **1,593 / 1,882** at 16k / 32k | Same live env as Windows. Early ~33 tok/s smoke was incomplete env. |
+| GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served 46.6 / 45.8 / 41.0 tok/s at 32K / 64K / 127K tokens in, short prompts ~52 | **Live (2026-12-24):** served, five seeded prompts **72.0** tok/s stock, **67.5** abliterated; 111,498 tokens to the first word in **48.8-49.7 s** | [Two pairs of cards](#two-pairs-of-cards-on-glm-2026-12-24), core weights on the matrix units. Different prompts than the Windows column. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
 | Qwen3.8-Flash-Next Strata IQ3_S, 2 cards | ~106 every start (104-108); 111-133 via llama-swap; prompt 2,407 @32k | **Live:** served prose warm **~110** tok/s before the 2026-12-21 changes, which cut a further ~5% and then 5-6% off a step (8-9% abliterated); `7*57` → 399; high-accept short chat ~149-153. Vision off (no `strata-vision` binary yet) | Native SYCL rebuild of the win-r7 GDN-pair tree. |
 
 ## DeepSeek V4.1 Flash (`ds4`)
 
 Windows TP2 uses host-USM exchanges. On Linux, live since 2026-12-22, all four cards swap directly. Newest first.
+
+### Writing, and fresh text (2026-12-24)
+
+**Live on both 1214 models.** Three small steps, each through the full safety run on stock and abliterated.
+
+| Step | Setting | Before | After |
+|---|---|---:|---:|
+| Word bias of the drafter split over four cards, experts sorted in parallel | `DS4_MK2=1`, `DS4_GROUP_PAR=1` | 120.6 / 115.2 tok/s | **124.0 / 119.2** |
+| Down kernel with 16 rows a thread, long 8-bit rows shared by four threads | `DS4_DN_RW=161`, `DS4_Q8X=4`, `DS4_Q8X_SH=1` | 125.8 / 119.9 tok/s | **127.1 / 129.5** |
+| First read of 136k tokens never seen before | `DS4_ENGRAM_THREADS=64` | 42.2 s | **30.5 s** |
+
+Speeds are stock / abliterated. The first row is ten prompts, the second five seeded ones, so the rows do not chain. The
+second step changes rounding and therefore the texts. For the same work it takes about 2.7% less time; the rest of that
+row is how well the guesses happened to fit.
+
+**Why fresh text was slow:** the Engram looks up rows for every run of words in two 80 GB tables on the SSD. Text the box
+has seen is in memory (28.9 s), new text is not. The Linux default was 16 disk readers, Windows had 64.
+
+**Tried and rejected:** storing the dense Q6_K weights the way the GLM kernel wants them. DeepSeek's kernel is already at
+the reading limit for one token (14.0 us, 13.4 for only reading), so faster math has nothing to win.
 
 ### Prompt reading, 2.5 to 4 times faster (2026-12-23)
 
@@ -334,6 +355,27 @@ cards. Host drafted ~103 on four cards is the Linux number to compare against Wi
 
 ## GLM-5.3-Flash (Maya SYCL)
 
+### Two pairs of cards on GLM (2026-12-24)
+
+**Live on stock and abliterated.** Two cards work on every layer together and the two pairs form a line, instead of four
+cards taking turns. Served, before (four parts) against live:
+
+| | Four parts | Two pairs |
+|---|---:|---:|
+| Writing, five seeded prompts, stock / abliterated | 65.1 / 62.9 tok/s | **72.0 / 67.5** |
+| Two chats at once, together | 57.2 / 55.1 tok/s | **65.8 / 61.5** |
+| 49,896 tokens to the first word | 22.0-22.4 s | **21.5-22.5 s** |
+| 111,498 tokens to the first word | 49.2 / 50.1 s | **48.8 / 49.7 s** |
+
+The "four parts" column already has the Q6_K core weights on the matrix units, which went live the same night
+(ten prompts, 60.1 -> 64.9 tok/s stock, 57.6 -> 62.8 abliterated).
+
+Two things made it work. Writing only got faster once a wrong guess stopped leaving its layers in the queue. Reading only
+caught up once all 64 attention heads shared one fetch of the source rows. How it works, what was rejected, the patch and
+the settings: [experiment](../glm-5.3/sycl-port/experiments/2026-12-24-two-pairs-linux/).
+
+### Same recipe as Windows (2026-12-15, superseded)
+
 Same live Windows recipe on Linux: layer split `13,24,35`, DFlash2, `STRATA_GLM_CKPT_EVERY=65536`,
 `STRATA_GLM_MV_AL16=0`, `STRATA_GLM_DSA_XMX=1`, window QCTX + tail host. Since 2026-12-23 `--prefill 2048` with the
 row limit lifted (Windows: 1536), 5-8% less time on long ordinary prompts
@@ -346,7 +388,7 @@ row limit lifted (Windows: 1536), 5-8% less time on long ordinary prompts
 | Prompt read @16k / 32k (CLI `--max-new 1`) | served notes ~1,000 @9.8k / ~1,180 @100k | **1,593 / 1,882** |
 
 Hop A/B: `MAYA_HOP_ASYNC=1` → `DEVICE_LOST` (reject); `MAYA_HOP_HOSTTASK=1` flat. Prefill hop totals were not the
-wall. urakozz `--prefill-backend l0-int8` is a different AGPL engine. GLM TP stays **parked** (2026-11-28).
+wall. urakozz `--prefill-backend l0-int8` is a different AGPL engine. GLM TP was parked on 2026-11-28 and is live on Linux since 2026-12-24 (above).
 
 ## Qwen4-35B-A3B (megakernel)
 
