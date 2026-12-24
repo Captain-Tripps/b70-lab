@@ -23,7 +23,7 @@ yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers across both 
 | Model | Windows (live) | Linux (2026-12-15 / 18) | What changed |
 |---|---|---|---|
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
-| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated (two pairs on the same prompts: 74.7 / 72.5). At 64k: **99** tok/s writing, **2,622** tok/s reading (update 3). 407k prompt: **112-113 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-20-less-time-again-2026-12-23-evening) and [long chats](#long-chats-write-faster-2026-12-23) |
+| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated (two pairs on the same prompts: 74.7 / 72.5). At 64k: **99** tok/s writing, **2,622** tok/s reading (update 3). 407k prompt: **83 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-another-quarter-off-2026-12-23-night) and [long chats](#long-chats-write-faster-2026-12-23) |
 | DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
 | GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served ~45-47 / official drafted 41-47 | CLI animals **~78-79** tok/s (90.5% accept); prompt read **1,593 / 1,882** at 16k / 32k | Same live env as Windows. Early ~33 tok/s smoke was incomplete env. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
@@ -65,6 +65,40 @@ Most of it came from two questions: is every card doing the same work, and is a 
   almost no free memory. Dropping to 262k context gained only 3-5%, so 400k stays.
 - **Short messages.** Prompts of 64 tokens and up now take the chunk path (`DS4_CHUNK_MIN=64`): 499 tokens went from
   1.98 to 0.82 s.
+
+### Prompt reading, another quarter off (2026-12-23, night)
+
+**Live on both 1214 models (update 6).** Same box and settings as the section below, served, right answers on every row.
+Every row is one run a model; the range is stock to abliterated.
+
+| | Update 5 | Update 6 |
+|---|---:|---:|
+| 407k tokens, time to first word | 112-113 s | **83 s** |
+| 50k tokens, time to first word | 15.6-15.7 s | **11.5 s** |
+| ~32.5k tokens, tok/s | 3,014-3,021 | **4,031-4,034** |
+| Follow-up in the 50k chat, first word | 0.75-0.77 s | **0.62-0.63 s** |
+
+Writing speed did not change: ten seeded prompts, last pass, 112.4 -> 114.9 tok/s abliterated and 120.7 -> 118.6 stock, one run each.
+
+The time on a different 32.5k document, with the changes stacked in this order:
+
+| Change | Switch | Time after it | Check |
+|---|---|---:|---|
+| Update 5 | | 10.06 s | |
+| Each card keeps its quarter of the rows for mixing and routing, and only shares what the next step needs. Before, all four cards did that work for every row | `DS4_QH=1` | 8.64 s (with the next row) | Rounding changes, 90.35% of expert picks alike |
+| Adding up the experts' rows with block reads | `DS4_COMB_X=1` | | Exact |
+| Past layer 20, the last chunk drops rows that no later layer reads | `DS4_TRI=1` | 8.33 s | Identical up to layer 21, then 99.75% of picks alike |
+| Busy experts: 2-bit codes looked up straight to FP16, and the rows read once per team of 12 threads | `DS4_BUSY_TAB=3` | not timed alone; `=2` gave 8.01 s | `=2` is exact |
+| Experts with few rows join the merged job too: limit 16 -> 4 -> 1 row | `DS4_FAT_ROWS=1` | 7.34 s at 4, **7.21 s** at 1 | Rounding changes, 90.0% of picks alike |
+
+The rounding change accepted in update 5 scored 90.2% on the same check, so these are the same size.
+
+**For anyone comparing builds bit for bit:** two runs of the same binary can differ, because the engine rewrites `expert-profile.bin` when
+it stops and orders the experts by it on the next start. With a frozen profile (`--expert-profile <file> --profile-readonly`)
+repeat runs were identical.
+
+**Still open:** the card with the lowest power limit (230 W against 275 and 330) runs about 7% slower, and the other three wait
+for it twice in nearly every layer, about 2 of 28 ms.
 
 ### Prompt reading, 20% less time again (2026-12-23, evening)
 

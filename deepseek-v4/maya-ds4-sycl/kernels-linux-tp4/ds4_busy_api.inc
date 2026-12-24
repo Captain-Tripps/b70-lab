@@ -26,4 +26,4 @@ bool busy_down(const std::vector<BusyEnt>& e, const uint16_t* h, int rows, int F
     else xb::down2<2, 1, 8>(d, (int) e.size(), h, rows, t2, y, s);
     return true;
 }
-void busy_init(dpct::queue_ptr s) { (void) xb::put_ents({}, s); (void) xb::code_table(*s); }
+void busy_init(dpct::queue_ptr s) { (void) xb::put_ents({}, s); (void) xb::code_table(*s); if (xb::tab16()) { (void) xb::eight_table(*s); (void) xb::half_table(*s); } }
