@@ -80,6 +80,19 @@ Every row is one run a model; the range is stock to abliterated.
 
 Writing speed did not change: ten seeded prompts, last pass, 112.4 -> 114.9 tok/s abliterated and 120.7 -> 118.6 stock, one run each.
 
+**Correction, same night: those prompts were a generated log of near-identical lines.** Ordinary text (READMEs and
+Python source, a different document each time, abliterated, one run each) reads slower, most of all right after a start:
+
+| Ordinary text, time to first word | Update 5 | Update 6 |
+|---|---:|---:|
+| 30k tokens, first document after a start | **10.3 s** | 13.2 s |
+| 250k tokens, second document | 83.5 s | 80.2 s |
+| 30k tokens, third | 11.4 s | **9.1 s** |
+| 250k tokens, fourth | 77.4 s | **57.0 s** (4,377 tok/s) |
+
+Update 6 starts at about 2,500 tok/s and climbs to about 3,900 over its first 200k tokens; update 5 stays near 3,050.
+The cause is not known yet.
+
 The time on a different 32.5k document, with the changes stacked in this order:
 
 | Change | Switch | Time after it | Check |
@@ -321,8 +334,10 @@ cards. Host drafted ~103 on four cards is the Linux number to compare against Wi
 
 ## GLM-5.3-Flash (Maya SYCL)
 
-Same live Windows recipe on Linux: layer split `13,24,35`, DFlash2, `--prefill 1536`, `STRATA_GLM_CKPT_EVERY=65536`,
-`STRATA_GLM_MV_AL16=0`, `STRATA_GLM_DSA_XMX=1`, window QCTX + tail host.
+Same live Windows recipe on Linux: layer split `13,24,35`, DFlash2, `STRATA_GLM_CKPT_EVERY=65536`,
+`STRATA_GLM_MV_AL16=0`, `STRATA_GLM_DSA_XMX=1`, window QCTX + tail host. Since 2026-12-23 `--prefill 2048` with the
+row limit lifted (Windows: 1536), 5-8% less time on long ordinary prompts
+([details](../glm-5.3/sycl-port/experiments/2026-12-23-row-limit-2048-linux/)).
 
 | Metric | Windows | Linux |
 |---|---:|---:|
