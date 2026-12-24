@@ -61,6 +61,7 @@ Each passed a mixed server soak before it went live.
 | 2026-11-28 | IQ3_XXS expert down: sign expansion as integer bit tricks (the fixups16 form) | served copy-edit decode -2.1%, outputs identical | [IQ3_XXS down](experiments/2026-11-28-iq3xxs-down/) |
 | 2026-11-28 | Q6_K mat-vec recentering as integer bit tricks (`STRATA_GLM_Q6_PACKED_CENTER=1`) | decode -2.3% short, -2.1% at 125,845 input tokens, outputs identical | [Q6_K recentering](experiments/2026-11-28-q6-recenter/) |
 | 2026-11-29 | The DFlash2 drafter's Q8_0 products on XMX (`STRATA_GLM_DFLASH_XMX=1`) | served copy-edit decode -1.35%, outputs identical | [drafter XMX](experiments/2026-11-29-drafter-xmx/) |
+| 2026-12-23 | Linux only: row limit of the grouped expert GEMM lifted (`STRATA_GLM_ROWS_ANY=1`), `--prefill 2048` | ordinary text 78k 37.6-38.4 -> 35.5 s, repeatable byte for byte, decode the same | [row limit](experiments/2026-12-23-row-limit-2048-linux/) |
 
 Now (CLI, cold, speculation off): 8k code 6.6 s, 32k 16.7 s, 115k 53.2-54.0 s; cold 45.8k through the proxy 21.5 s.
 Rejected the same week: dense projections on the ESIMD kernel (L13), tail skip (L15), 2048+ prompt chunks and the

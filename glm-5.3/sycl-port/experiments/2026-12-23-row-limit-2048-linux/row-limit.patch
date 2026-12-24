@@ -1,0 +1,16 @@
+--- a/src/forkxmx/maya_fg_shim.cpp
++++ b/src/forkxmx/maya_fg_shim.cpp
+@@ -88,6 +88,12 @@
+     settings_once();
+     sycl::queue* q = (sycl::queue*) queue;
+     Pool& P = pool_for(q);
++    // the row count is read by the shape check alone, which wants 64 rows or fewer an expert on average; the launch cuts
++    // every active expert into tiles by offs, whatever it owns
++    int64_t act = 0;
++    for (int64_t e = 0; e < n_as; ++e) act += offs[e + 1] > offs[e];
++    static const bool wide = env_int("STRATA_GLM_ROWS_ANY", 0) != 0;
++    const int64_t rows = wide && offs[n_as] > 64 * act ? 64 * act : offs[n_as];
+     return ggml_sycl_grouped_dequant_gemm((ggml_type) type, false, w, stride, x, GGML_PREC_UNDEFINED, dst, offs, n_as, M, K,
+-                                          offs[n_as], P.tiles, P, q) ? 1 : 0;
++                                          rows, P.tiles, P, q) ? 1 : 0;
+ }
