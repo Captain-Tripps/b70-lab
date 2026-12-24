@@ -472,3 +472,20 @@ Level Zero init and zero exec queues:
 
 Same box as [README.md](../README.md). Ubuntu dual-boot added 2026-12-14. Peer access was checked with a small
 Level Zero memcpy probe before the DeepSeek peer work.
+
+## Flash-Next short prompts (2026-12-23)
+
+Live on the stock and abliterated entries. Two environment settings on the same binary:
+
+- `STRATA_NIGHT_PREFILL_GROUPED_MIN_T=64` sends prompts of 64 tokens and up through the grouped expert path.
+- `STRATA_EP_SPIN_MAX=12000000` lets one card wait longer for the other. The first tokens after a start take 3-13.5 s
+  while kernels compile, and the old limit ends in that range, so a start could fail with a wait error. Cutting the
+  limit to a quarter reproduces the error without the first setting.
+
+| New chat, first word | Before | After |
+|---|---:|---:|
+| 100- and 300-entry lookup chats | 2.1-2.3 s | 1.4-1.55 s |
+| 972 tokens | - | no change |
+
+A near-full chat of 191,766 tokens answered right on both models. 16 test chats scored 15 of 16 with the old and the new
+settings, with the same wrong answer.
