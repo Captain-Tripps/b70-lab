@@ -1,4 +1,4 @@
-# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-24)
+# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-26)
 
 The test machine dual-boots **Windows 11** and **Ubuntu** (kernel 7.0, `xe` driver). Same four Arc Pro B70s,
 same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the engines that run on both.
@@ -33,6 +33,71 @@ Windows yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers acro
 ## DeepSeek V4.1 Flash (`ds4`)
 
 Windows TP2 uses host-USM exchanges. On Linux, live since 2026-12-22, all four cards swap directly. Newest first.
+
+### Merged jobs, second round (2026-12-26)
+
+**Live on both 1214 models.** Ten prompts twice, 400k context, temperature 0. Each step ran the old build and then the new
+one on the same day, one run each.
+
+| tok/s | | Before | Output job, no single-thread waits (`DS4_ONE=7`, `DS4_ONEB=7`) | + attention in the same job (`DS4_ONE=15`, `DS4_ONEB=71`) |
+|---|---|---:|---:|---:|
+| All 20 replies | stock | 119.9 | 126.3 | **129.3** |
+| | abliterated | 121.7 | 127.4 | **129.2** |
+| Second pass only | stock | 125.7 | 132.7 | **135.5** |
+| | abliterated | 129.1 | 134.0 | **135.2** |
+| Two chats at once, together | stock | 126.3 | 130.5 | **132.3** |
+| | abliterated | 120.8 | 125.5 | **126.9** |
+
+The old build of the second step repeated the first step's result: 125.5 stock, 127.4 abliterated.
+
+Time a round by number of guesses (abliterated, two alternating pairs for the second step, one run a side for the first):
+
+| Guesses | First step | Second step |
+|---:|---:|---:|
+| 1 | 18.07 -> 16.91 ms | 17.3 -> 16.8 ms |
+| 2 | 19.92 -> 18.90 ms | 19.6 -> 19.1 ms |
+| 3 | 23.65 -> 22.85 ms | 23.0 -> 22.6 ms |
+| 4 | not measured | 27.4 -> 27.2 ms |
+
+The steps used different test texts, so the two columns do not chain.
+
+- **The whole card waited for single threads.** Clock stamps at every card-wide stop showed it. One thread a token ranked
+  the six experts (15.6 us, now ~5 with a group of 48). 48 threads unpacked the last 128 tokens' rows while the rest stood
+  still (11.7 -> 5.1 us for that step, now that idle threads do it). One thread loaded 80 small pieces one after
+  another (20.5 -> 15.0 us, five loads at a time).
+- **The attention output is one job.** Rotate back, round and two matrices were five jobs: ~56 -> 37 us at two tokens.
+- **Sparse attention joined it.** It ran on 20 threads a token inside one Xe core. The first card-wide version gained
+  nothing, because every picked row was unpacked twice, once for the scores and once for the sums. Keeping the unpacked
+  rows (3 MB a card) took the sum step from 21.5 to 6.9 us at three tokens.
+- **Lean beats fat, cause unknown.** The same job without its switched-off alternatives went from 68 to 60 us at three
+  tokens. It is not register spill, and the machine code of the slow loop is the same.
+
+**Exact.** An on-card checker runs the old and the new job on the same input: 0 differing words in 24,000+ runs of each
+first-step job, and in 4,000 long and 6,000 short runs a card for the second. An earlier version differed in about 1 of 20
+million rounded values, because the compiler fused a multiply and an add that the original keeps apart.
+
+**Same seed, different text.** After the first step one seeded abliterated reply changed. The math was not the cause. The
+engine drafts from DSpark or from a prompt lookup and chooses by measured round times, and the two use the random numbers
+differently. With the lookup off for sampled replies (`DS4_LK_PREDRAW=0`), old and new builds gave the same text in 140 of
+140 pairs. As served, 77 of 600 pairs differed, and each split first at a round with another draft choice. So compare
+seeded texts with the lookup off. Tested on the abliterated model only.
+
+**Checked before going live, both models, each step:** long context, images, two chats at once, restart with saved
+chats, soak rounds, and no card faults. 18 or 19 of 20 fixed replies matched the old build. The one that varies is a long
+list question, which also differs between two runs of the old build.
+
+**Tried and not used:**
+
+- **Five 3-way weights a byte for the experts' down step.** On one card with made-up weights: 47.9 -> 25.9 us at three
+  tokens. In the engine: about 1% a round at one or two guesses, 2% at five. Only 28 of the 40 layers use that format, and
+  it needs 893 MiB a card that is not free at 400k. An estimate of 4-5% made from the one-card bench was wrong.
+- **Tencent's [DSpine2](https://github.com/Tencent/DSpine) drafter.** Scored offline on the same text (6,184 places) with
+  the same accept rule: 0.1234 kept tokens a ms against 0.1206 for DSpark, about 2%, before compressing it to fit or
+  counting its extra drafting time.
+- **Expert sum and card exchange in one job**, after reading [Xenithium](https://github.com/Niluthon/Xenithium). Exact, but
+  up to 2.2 us a layer faster at one or two tokens and slower from four up. No code was copied.
+
+**Next:** the experts' own jobs, now the largest piece at ~90 us a layer for two tokens.
 
 ### Writing, and fresh text (2026-12-24)
 

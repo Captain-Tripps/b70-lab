@@ -3,6 +3,11 @@
 Dated entries, newest first. Results go into [STATUS.md](STATUS.md) and the topic folder; this file records what
 changed and when.
 
+## 2026-12-26
+- **DeepSeek V4.1 Flash on Linux: writing 6-8% faster, live on stock and abliterated.** Ten prompts twice: 119.9 -> 129.3 tok/s stock, 121.7 -> 129.2 abliterated, in two steps measured on the same day. Same bits. The whole card had been waiting for single threads, and the sparse attention unpacked its rows twice. The updated [`ds4_one.inc`](deepseek-v4/maya-ds4-sycl/kernels-linux-tp4/ds4_one.inc) is in the repo. [linux-port](linux-port/#merged-jobs-second-round-2026-12-26).
+- **Why a seeded DeepSeek reply can change between builds.** The draft source is chosen by measured round times. With the lookup off, 140 of 140 pairs matched. [linux-port](linux-port/#merged-jobs-second-round-2026-12-26).
+- **Measured and not used on DeepSeek:** experts' down weights packed five to a byte (~1% a round), Tencent's DSpine2 drafter (~2% offline), expert sum and card exchange in one job.
+
 ## 2026-12-24
 - **GLM-5.3-Flash on Linux runs on two pairs of cards, live on stock and abliterated.** Writing 65.1 -> 72.0 tok/s stock, 62.9 -> 67.5 abliterated; two chats together 57.2 -> 65.8 and 55.1 -> 61.5. Reading is level with the old layout: 111,498 tokens in 48.8-49.7 s. The first version read long prompts 20-25% slower. All 64 attention heads sharing one fetch of the source rows won most of that back. Patch and settings included. [experiment](glm-5.3/sycl-port/experiments/2026-12-24-two-pairs-linux/).
 - **GLM-5.3-Flash on Linux: Q6_K core weights on the matrix units, live.** Ten prompts 60.1 -> 64.9 tok/s stock, 57.6 -> 62.8 abliterated.
