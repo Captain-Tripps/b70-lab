@@ -34,6 +34,55 @@ Windows yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers acro
 
 Windows TP2 uses host-USM exchanges. On Linux, live since 2026-12-22, all four cards swap directly. Newest first.
 
+### Expert jobs merged into `one_go2`, and `down` kernel ceiling (2026-12-29)
+
+**Staged (not yet switched live in llama-swap).** Continuation of the 2026-12-26 handoff ("the experts' own jobs").
+Two changes sit on top of `DS4_DN_XE=1` in the `maya-ds4-own82` build (`DS4_GU_Q8=1`, `DS4_ONE_EXP=3`):
+
+- **`DS4_ONE_EXP` bitmask (`1` = `q8k`, `2` = `win_group_par`, `3` = both, active for `T <= DS4_ONE_T`, default 4):**
+  fuses 2 launches a layer (80 a round) into `one_go2`. Fixed two bugs in `ds4_one.inc` that had blocked it:
+  1. `one_go2_group`: the single-thread SLM group sort hit an 8-byte `slm_block_load` truncation and IGC SLM
+     reordering; replaced with 48-thread parallel `moe_win_group_par` across disjoint SLM phases.
+  2. `one_go2_q8k`: magic-add rounding was FMA-contracted by IGC into `mad`, flipping odd `.5` ties by 1; replaced
+     with `es::rnde<float, 32>`.
+- **`DS4_GU_Q8=1`:** Q8 activation path for the gate/up expert job.
+
+**Same-session, same-executable bit-exact ABBA** (4x B70 Linux, `DS4_DN_XE=1` on both arms; `A` = `DS4_GU_Q8=0 DS4_ONE_EXP=0`,
+`B` = `DS4_GU_Q8=1 DS4_ONE_EXP=3`; every run produced the exact same tokens and round count):
+
+| Prompt | Input tok | tok/rnd | Rounds | Match | Arm A (tok/s) | Arm B (tok/s) | Gain | Decode / verify ms delta |
+|---|---:|---:|---:|---|---:|---:|---:|---:|
+| `p4` | 23 | 1.59 | 252 | 408/408 | 97.64 / 98.02 | **99.76 / 100.00** | **+2.10%** | -83.5 ms / -72.3 ms |
+| `p8` | 7,574 | 2.26 | 177 | 408/408 | 115.48 / 115.84 | **118.78 / 117.77** | **+2.26%** | -76.0 ms / -68.4 ms (prefill flat at 23.9 s) |
+| `p3` | 72 | 4.71 | 85 | 400/400 | 172.32 / 172.09 | **173.10 / 173.24** | +0.56% | -13.0 ms / -12.5 ms (`4.71 tok/rnd` mostly > `DS4_ONE_T=4`) |
+
+**Per-`T` round latency and 40-layer GPU profile** (ABBA against `DS4_DN_XE=0`):
+
+| Verify batch `T` | Round latency (ms) | Experts work (us/layer) | CPU launch (ms) | 40-layer GPU total (ms) |
+|---:|---:|---:|---:|---:|
+| 1 | 13.32 / 13.31 -> **11.91 / 11.86** (-10.7%) | 106.1 -> **95.7** (-9.8%) | 9.98 -> 9.38 | 10.81 (attn 144.9 + AR 13.7, exp 95.7 + AR 15.9 us/layer) |
+| 2 | 16.54 / 16.56 -> **15.83 / 15.99** (-3.9%) | 136.2 -> **119.5** (-12.3%) | 10.82 -> 9.97 | 12.55 (attn 159.9 + AR 16.5, exp 119.5 + AR 17.7 us/layer) |
+| 3 | 18.69 / 18.64 -> **18.00 / 18.06** (-3.4%) | 170.0 -> **151.8** (-10.7%) | 11.30 -> 10.29 | 14.45 (attn 168.1 + AR 20.2, exp 151.8 + AR 21.1 us/layer) |
+
+**Tried and rejected on the `down` kernel (`IQ1_SE`, 0.584 MB/expert, baseline `DS4_DN_RW=161`):**
+
+Measured `live_groups` mean is `6.00 / 9.59 / 13.25` at `T=1/2/3`, putting baseline `down` at ~190-194 GB/s
+(`17.8 / 29.5 / 39.8 us`). Three alternatives were built, timed, and dropped:
+
+- **Coalesced `uint4` 128-row SLM staging (`DS4_DN_SLM=1,2,3`):** `SLM=1,2` matched bit-exact (`408/408`), cut per-WG
+  `dn_w0` from `16.1 -> 9.0 us` at `T=1`, and beat `IQ2_XE` at `T=2` (`34.1 -> 31.1 us`), but `23-28 KB` SLM/WG rounds
+  to `32 KB` and caps occupancy at 4 WGs/Xe-core (3 sequential waves at `T=1`), leaving `dn_full` slower
+  (`21.6 / 32.0 / 40.6 us` for `SLM=1`; `26.5 / 34.1 / 43.7 us` for `SLM=2`). `SLM=3` (`RP=2`) missed a barrier before
+  `wbuf` reload and was discarded.
+- **32 rows a thread, 1 lane/row, zero shuffles (`DS4_DN_RW=321/322`):** not bit-exact (`15/408`, linear sum order).
+  `321` spilled registers (`25.3 / 39.5 / 56.7 us`). `322` cut `IQ1_SE` by `2.3 / 2.9 us` at `T=2/3` (`27.2 / 36.9 us`,
+  4x fewer 8 KB codebook loads) but hurt `IQ2_XE` (`50.1 us`) and `T=1` (`18.5 us`).
+- **Large GRF mode (`DS4_IQ_GRF256=2/3`):** bit-exact (`408/408`) and cut `dn_w0` (`16.1 -> 9.0 us`), but halved
+  occupancy and slowed `dn_full` (`18.0 -> 20.5`, `30.5 -> 33.1`, `40.8 -> 43.0 us`).
+
+Conclusion: `down` is bound by `IQ1_SE` dequant and 8 KB codebook SLM gather throughput, not global load coalescing.
+The experimental `down_slm_kernel` was removed from the tree so the staged source stays cleanly on `maya-ds4-own82`.
+
 ### Merged jobs, second round (2026-12-26)
 
 **Live on both 1214 models.** Ten prompts twice, 400k context, temperature 0. Each step ran the old build and then the new
@@ -512,6 +561,23 @@ Two more results from the same evening:
 | Listed llama.cpp SYCL entries (27B, Gemma4, …) | Still on the Windows boot. |
 
 Community L0 reference: [SergiioB/xe-serve](https://github.com/SergiioB/xe-serve) (Apache-2.0).
+
+## NemoChonk-Nano-95B-A7B on `b-line` (2026-12-29)
+
+**Staged (PR draft ready for `nxtlvlyt/b-line`, base `v1.5.12` `8ae57c1`).** Tested on two Arc Pro B70s on Ubuntu
+(`--tp 2 --kv int4 --context 131072 --slots 1 --drafter 1 --lookup 0 --graphs 1 --warmup 1`, `nemo-mxfp4-q8` +
+`nemochonk-dblaze2-v2` DFlash2 drafter, `temperature=0`, `seed=0`, 3 reps per arm, zero extra env vars).
+
+- **38k context decode (`long30k`):** `184.45 -> 209.13 tok/s` (`14.58 -> 12.86 ms/step`, **+13.4%**, `-1.72 ms/step`),
+  bit-exact SHA-256 `ada8311b1489`, draft acceptance unchanged at `33.8%`. Cuts 60% of the 38k long-context penalty
+  over short context (`+2.85 -> +1.13 ms/step`).
+- **Short context decode (`code`):** `335.26 -> 336.42 tok/s` (`11.77 -> 11.73 ms/step`, `+0.35%`), bit-exact SHA-256
+  `209779ead4e1`, acceptance `58.9%`.
+- **Prefill:** flat (`long30k` `6,342-6,358 -> 6,333-6,344 tok/s`, `code` `1,193 -> 1,192 tok/s`).
+- **262k context smoke test:** clean boot and shutdown, verified `def merge_sorted` and `ZEBRA-7741`, 148 decode steps
+  median `11.79 ms` (p90 `13.59 ms`), prefill `6,394 tok/s`.
+
+Full stage breakdown, implementation notes, and rejected variants: [../nemochonk-b-line/](../nemochonk-b-line/).
 
 ## Linux telemetry trap: root `xpu-smi` causes `CCS0` engine resets (2026-12-17)
 

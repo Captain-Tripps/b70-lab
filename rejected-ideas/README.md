@@ -32,6 +32,8 @@ Things that were built or configured, measured, and dropped. Machine: 4x B70 (EP
 | Chunked dequant in the multi-token MoE prompt path | no further gain (285 / 405 vs 283 / 394 tok/s). |
 | Fixing only the `nsm = CU / 16` estimate for Xe2 | the flash-attention split heuristic then picks 32 parallel blocks, which is slower than the forced 48. |
 | `ext_oneapi_memcpy2d` for `set_tensor_2d` | 227 s vs 17 s for the gather approach: it copies row by row on Level Zero. Pinned staging slots: 9 s. |
+| `ds4` `down` kernel (`IQ1_SE`) SLM staging (`DS4_DN_SLM=1,2,3`), 32 rows/thread (`DS4_DN_RW=321/322`), and `DS4_IQ_GRF256=2/3` on 4x B70 Linux | Baseline `DS4_DN_RW=161` runs at ~190-194 GB/s (`17.8 / 29.5 / 39.8 us` at `T=1/2/3`). `SLM=1,2` (exact) cut per-WG `dn_w0` `16.1 -> 9.0 us` but `23-28 KB` SLM rounded to 32 KB, capping occupancy at 4 WGs/Xe-core and slowing `dn_full` (`21.6/32.0/40.6` and `26.5/34.1/43.7 us`); `SLM=3` missed a barrier. `RW=321` spilled (`25.3/39.5/56.7 us`); `RW=322` (not bit-exact, `15/408`) trimmed `IQ1_SE` at `T=2/3` (`27.2/36.9 us`) but hurt `IQ2_XE` (`50.1 us`) and `T=1` (`18.5 us`). `GRF256=2/3` (exact) halved occupancy (`20.5/33.1/43.0 us`). Kernel is bound by `IQ1_SE` dequant + 8 KB codebook SLM gather, not global load coalescing. See [../linux-port/](../linux-port/#expert-jobs-merged-into-one_go2-and-down-kernel-ceiling-2026-12-29). |
+| `b-line` NemoChonk decode tweaks: 10-bit `v2` select, `OneBarK`, sparse `nsplit=64`, `STREAMS_WG48`, `RMS_MOE_ESIMD`, `DENSE_ITEMS`, `LM_STREAM` on 2x B70 Linux | Flat or slower end-to-end under `--graphs 1` against the 5-part `opt/dsa-fast-decode` bundle (`+13.4%` at 38k). See [../nemochonk-b-line/](../nemochonk-b-line/#tried-and-rejected). |
 
 ## Speculative decoding
 
