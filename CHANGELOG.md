@@ -59,6 +59,9 @@ changed and when.
 - **GLM Maya SYCL on Linux: full Windows live env.** CLI animals ~78-79 tok/s (90.5% accept); prompt read 1,593 / 1,882 at 16k / 32k. Early ~33 tok/s smoke was incomplete env. Hop ASYNC `DEVICE_LOST`; HOSTTASK flat. [Details](linux-port/#glm-53-flash-maya-sycl).
 - **Qwen4 megakernel on Linux:** decode ~113-126; prompt 3,045 / 2,958 / 2,812 at 13k / 34k / 89k (Windows 2,645 / 2,546 / 2,232). [Details](linux-port/#qwen4-35b-a3b-megakernel).
 
+## 2026-12-10
+- **GLM-5.3-Flash (Windows): the DFlash2 verify-window patch scripts, committed.** They went live by hand on 2026-11-28 and were never saved. Replayed on a fresh copy of the recipe tree, they rebuild the engine word for word: 15 of 15 test prompts identical, 47.4 against 47.3 tok/s. [scripts](glm-5.3/sycl-port/experiments/2026-11-28-dflash2-window/).
+
 ## 2026-12-05
 - **New model folder: [qwen4-35b-a3b/](qwen4-35b-a3b/).** Qwen4-35B-A3B on one B70, 2026-12-03 to 05: decode 37 -> ~112 tok/s, prompt read 2,232-2,645 tok/s at 13k-89k, full-file code edits 323-351 tok/s. All live behind llama-swap.
 - **Qwen4-35B-A3B: copy-drafting from context (`--spec-type ngram-mod`), live. Full-file edit 109 -> 325-351 tok/s, same text.** llama-server's n-gram drafter verifies long copied runs on the graph path; every other step stays on the megakernel with MTP. A replay of 7.1M generated tokens from coding-agent sessions found tool-call arguments are 63% of what an agent writes. Edit-tool JSON 109-112 -> 119-157, explain 80-83 -> 86-97. The defaults beat tighter settings. [Details](qwen4-35b-a3b/#6-copy-drafting-for-agentic-coding-2026-12-05).
