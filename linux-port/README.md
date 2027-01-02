@@ -1,4 +1,4 @@
-# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-26)
+# Linux port on the same 4x B70 box (started 2026-12-14, updated 2026-12-29)
 
 The test machine dual-boots **Windows 11** and **Ubuntu** (kernel 7.0, `xe` driver). Same four Arc Pro B70s,
 same oneAPI 2026.x stack. This folder holds Windows vs Linux numbers for the engines that run on both.
@@ -24,7 +24,7 @@ Windows yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers acro
 | Model | Windows (live) | Linux (2026-12-15 / 18) | What changed |
 |---|---|---|---|
 | DeepSeek V4.1 Flash 1214 EXL3 (`xe-serve`, `--ep 4`, 4 cards, staged) | — | **Staged (`2.50 bpw`, bit-exact FP32 Host-USM AR):** `q-code` **111.2 - 113.0** tok/s, `q-heat` **56.8 - 63.7**, 22.9k prompt **2,319** tok/s, 22.9k decode **50.6 - 59.8** (baseline `v0.16.0` `--pp 4` `2.92 bpw`: 61.1 / 43.4 / 1,041 / 19.5) | 4-rank EP + TP4 attention/shared/Engram, fused FP32 Host-USM AR, 25 ms lock-free worker spin, 2x scratch growth, exact YOCO prefill, 100% VRAM + RAM fit (`--moe-host-gb 64`). P2P and BF16 AR rejected. See [deepseek-v4/xe-serve-ep4/](../deepseek-v4/xe-serve-ep4/). |
-| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated (two pairs on the same prompts: 74.7 / 72.5). At 64k: **99** tok/s writing, **2,622** tok/s reading (update 3). 407k prompt: **83 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-another-quarter-off-2026-12-23-night) and [long chats](#long-chats-write-faster-2026-12-23) |
+| DeepSeek V4.1 Flash 1214 Maya-XS, 4 cards, `--tp 4` + DSpark | - (needs peer access) | **Live:** served, ten prompts at 400k, temp 0, last pass: **116.2** tok/s stock, **117.2** abliterated on 2026-12-23 (two pairs on the same prompts: 74.7 / 72.5), **136.4 / 137.8** on [2026-12-29](#merged-jobs-third-round-2026-12-29). At 64k: **99** tok/s writing, **2,622** tok/s reading (update 3). 407k prompt: **83 s** | Every card works on every layer, then [merged jobs](#merged-jobs-16-bit-routers-and-the-engram-split-2026-12-22), then [faster drafting](#faster-drafting-2026-12-22), [prompt reading](#prompt-reading-another-quarter-off-2026-12-23-night) and [long chats](#long-chats-write-faster-2026-12-23) |
 | DeepSeek V4.1 Flash Maya-XS, 4 cards, TP2 + DSpark (superseded) | served warm ~43-45; CLI drafted ~39-52 (host-USM) | Host path, CLI warm median **~103** tok/s (animals, 5 passes, bit-identical). Peer AR2 / hybrid peer measured then **not landed** for decode | Host all-reduce + teardown-safe free. Peer FP16 AR2 was 78-85 (served 86-92) but lost the later host A/B. |
 | GLM-5.3-Flash Maya SYCL, 4 cards, DFlash2 | served 46.6 / 45.8 / 41.0 tok/s at 32K / 64K / 127K tokens in, short prompts ~52 | **Live (2026-12-24):** served, five seeded prompts **72.0** tok/s stock, **67.5** abliterated; 111,498 tokens to the first word in **48.8-49.7 s** | [Two pairs of cards](#two-pairs-of-cards-on-glm-2026-12-24), core weights on the matrix units. Different prompts than the Windows column. |
 | Qwen4-35B-A3B megakernel + MTP, 1 card | decode ~112; prompt 2,645 / 2,546 / 2,232 at 13k / 34k / 89k | decode ~113-126; prompt **3,045 / 2,958 / 2,812** | Matched or beat Windows. |
@@ -33,6 +33,63 @@ Windows yardsticks on Ubuntu, and Flash-Next now also splits its GDN layers acro
 ## DeepSeek V4.1 Flash (`ds4`)
 
 Windows TP2 uses host-USM exchanges. On Linux, live since 2026-12-22, all four cards swap directly. Newest first.
+
+### Merged jobs, third round (2026-12-29)
+
+**Live on both 1214 models since 2026-12-29.** Sampled replies at temperature 1.0 write 1.4% faster, 119.7 -> 121.4 tok/s.
+Ten fixed prompts at temperature 0, run twice, gain 1.3% stock and 2.1% abliterated.
+
+| Switch | What it does |
+|---|---|
+| `DS4_ONE_KV=1` | The sparse attention layers 2, 8, 14 and 20 use the merged attention-input job. Until now they kept the separate jobs, because the index search needs rounded rows that the merged job did not hand over |
+| `DS4_MTP_EVEN=1` | The DSpark drafter's experts are split evenly, 576 of 2,304 columns a card |
+| `DS4_MTP_FUSE=1` | The drafter's stream-mixing jobs are merged, as in the main layers |
+| `DS4_MK2=2` | Each card picks from its own share of the draft words. Greedy drafts only, no effect on sampled replies |
+
+**Sampled, as people use it.** Abliterated model, temperature 1.0, 9 prompts x 8 seeds, two blocks a side in the order
+old, new, new, old: 144 replies a side, cards otherwise idle.
+
+| | Before | Now | Change |
+|---|---:|---:|---:|
+| tok/s over all replies | 119.7 | **121.4** | +1.4% (95% range +0.5% to +2.2%) |
+| ms a round, mean | 19.71 | 19.43 | -1.4% |
+| Words a round | 2.367 | 2.367 | same |
+
+Median time a round by number of checked drafts:
+
+| Drafts checked | Before (ms) | Now (ms) | Change |
+|---:|---:|---:|---:|
+| 0 | 12.42 | 12.15 | -2.1% |
+| 1 | 16.79 | 16.43 | -2.2% |
+| 2 | 18.95 | 18.60 | -1.8% |
+| 3 | 22.45 | 22.15 | -1.4% |
+| 4 | 27.02 | 26.96 | -0.2% |
+| 5 | 29.23 | 29.13 | -0.4% |
+
+**Ten prompts twice, temperature 0, 400k context,** one run a side, same day:
+
+| tok/s | | Before | Now |
+|---|---|---:|---:|
+| All 20 replies | stock | 128.8 | **130.5** |
+| | abliterated | 129.1 | **131.8** |
+| Second pass only | stock | 135.4 | **136.4** |
+| | abliterated | 133.4 | **137.8** |
+| Two chats at once, together | stock | 132.3 | **133.7** |
+| | abliterated | 127.0 | **129.3** |
+
+**Greedy from the command line,** same executable with the switches off and on, two runs each, text identical in every run:
+`p4` 99.5 -> 102.8 tok/s (+3.3%), `p8` 108.7 -> 112.8 (+3.8%), `p3` 171.4 -> 173.0 (+0.9%).
+
+- **The main model is exact, the drafter is not.** The even split changes the last digits of the drafter's sums, so it draws
+  other guesses, and seeded texts differ from the last build (14 of the 144 pairs were the same). Every guess is
+  still checked against the main model with the same rule.
+- **Checked before going live, both models:** 407k-token context, images, two chats at once, restart with saved chats, soak
+  rounds, chats saved by the old build taken back by the new one, no card faults. Reading speed is unchanged.
+- **Not part of this:** the expert-job merge below (`DS4_GU_Q8=1`, `DS4_ONE_EXP=3`). Its gain was measured with
+  `DS4_DN_XE=1` on both sides. That switch changes the tokens against the live setup, so it stays off. The cause is not
+  proven; a different summing order is the guess.
+
+**Next:** the same expert-job merge with `DS4_DN_XE` off.
 
 ### Expert jobs merged into `one_go2`, and `down` kernel ceiling (2026-12-29)
 

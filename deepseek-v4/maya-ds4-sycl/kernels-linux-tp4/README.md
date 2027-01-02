@@ -1,7 +1,7 @@
-# DeepSeek V4.1 Flash kernels for 4x Arc Pro B70 (live on Linux, updated 2026-12-26)
+# DeepSeek V4.1 Flash kernels for 4x Arc Pro B70 (live on Linux, updated 2026-12-29)
 
 The hand-written ESIMD kernels behind the [Linux DeepSeek numbers](../../../linux-port/#deepseek-v41-flash-ds4): ten prompts run twice
-~129 tok/s, ~4,030 tok/s reading a 32k prompt, 407k tokens to the first word in 83 s.
+~131 tok/s, ~4,030 tok/s reading a 32k prompt, 407k tokens to the first word in 83 s.
 
 **Not a build.** These files are included by a SYCL port of Project Maya's `ds4` engine, and that ported engine is not in this repo yet.
 They are here to read, reuse and check against the numbers.
@@ -20,6 +20,8 @@ Maya-XS IQ1_S / IQ2_XXS weights. Another model or card count needs its own const
 | `ds4_one.inc` | Nine attention-input jobs as one, and the experts' input as one, 1-4 tokens | `DS4_ONE=3` | Nine jobs 92-93 -> 55-57 us with cold caches. Same bytes |
 | the same file | Attention output as one job, and no more waits for single threads | `DS4_ONE=7`, `DS4_ONEB=7` | Output ~56 -> 37 us at two tokens. Same bytes |
 | the same file | Sparse attention and its output as one job | `DS4_ONE=15`, `DS4_ONEB=71` | A round 0.5-3% shorter. Same bytes |
+| the same file | The merged input job also hands the index search its rounded rows, so the four sparse layers that had kept the old jobs (2, 8, 14, 20) can use it | `DS4_ONE_KV=1` | Live since 2026-12-29 as part of [fast11](../../../linux-port/#merged-jobs-third-round-2026-12-29), +1.4% sampled for the set |
+| the same file | Expert grouping and 8-bit rows inside the experts' input job | `DS4_ONE_EXP=3` | [Not live](../../../linux-port/#expert-jobs-merged-into-one_go2-and-down-kernel-ceiling-2026-12-29) |
 | `ds4_hcx.inc` | The mixing step between two sublayers as two fixed jobs | `DS4_HCX=1` | No separate number published |
 | `ds4_xgu.inc`, `ds4_xdn.inc` | Token-path experts on the matrix units: gate / up and down | `DS4_XGU=1`, `DS4_XDN=1` | No separate number published |
 
