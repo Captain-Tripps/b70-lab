@@ -7,6 +7,7 @@
 // ds4_one.inc - merged jobs of a writing step, 1-4 tokens, one machine (4x B70), one model (DeepSeek V4.1 Flash).
 // DS4_ONE bits: 1 attention input (nine jobs), 2 the experts' input, 4 attention output (five jobs), 8 sparse attention + output.
 // DS4_ONEB bits: 1 a group ranks the experts, 2 idle threads unpack the window rows, 4 loads in batches, 64 four rows a score thread.
+// o.xq / o.grp_ptr set (DS4_ONE_EXP, not live): the 8-bit rows for the down step and the expert grouping join the experts' input.
 // DS4_ONECK=1 runs the old and the new job side by side and counts differing words.
 // 32 groups of 64 threads stay on the card for five steps; a hand-over = the group's hardware barrier + one thread a group at
 // the card's counter.  Included by ds4_kernels.dp.cpp after ds4_hcx.inc.
@@ -130,11 +131,12 @@ template <int K, int NC> SYCL_ESIMD_FUNCTION inline F<NC> dot(const uint8_t* w, 
     return y;
 }
 // 32 values rounded to int8 and laid out for dot(): block kb of the input
-SYCL_ESIMD_FUNCTION inline void put_q8(F<32> u, int kb, uint32_t* xt, int* xs, float* xd, bool ieee) {
+SYCL_ESIMD_FUNCTION inline void put_q8(F<32> u, int kb, uint32_t* xt, int* xs, float* xd, bool ieee, int8_t* oq = nullptr, float* od = nullptr) {
     F<32> au = es::abs(u); const float am = es::hmax<float>(au);
     F<1> sc1 = ieee ? dv<1>(F<1>(am), F<1>(127.f)) : F<1>(F<1>(am) / 127.f); const float sc = sc1[0];
     es::simd<int8_t, 32> qv = 0;
     if (am > 0.f) { F<32> t = ieee ? dv<32>(u, F<32>(sc)) : F<32>(u / sc); qv = es::simd<int8_t, 32>(es::simd<int, 32>(es::rnde<float, 32>(t))); }
+    if (oq != nullptr) { es::block_store<int8_t, 32>(oq + kb * 32, qv); od[kb] = sc; }
     es::simd<uint32_t, 8> wd = qv.template bit_cast_view<uint32_t>(); es::simd<int, 32> qi = qv;
     const int ch = kb >> 5, L = kb & 31;
 #pragma unroll
@@ -260,7 +262,8 @@ template <int T> void go(const HcFuse a, const float* fn, const AttnOne o, const
             F<C> v = es::block_load<float, C>(b.xr + t * D + e0) * (float) iv[0] * es::block_load<float, C>(a.w + e0);
             es::block_store<float, C>(a.x + t * D + e0, v);
             uint32_t* xt = b.xt + t * XW<D>; int* xs = b.xs + t * XS<D>; float* xd = b.xd + t * XD<D>;
-            put_q8(v.template select<32, 1>(0), i * 2, xt, xs, xd, false); put_q8(v.template select<32, 1>(32), i * 2 + 1, xt, xs, xd, false);
+            int8_t* oq = a.q != nullptr ? a.q + t * D : nullptr; float* od = a.q != nullptr ? a.qd + t * (D / 32) : nullptr;
+            put_q8(v.template select<32, 1>(0), i * 2, xt, xs, xd, false, oq, od); put_q8(v.template select<32, 1>(32), i * 2 + 1, xt, xs, xd, false, oq, od);
         }
         meet(b.cnt, b.err, 1, lead, st);
         // 3: q's first matrix and the KV row, a row a thread | the mixing solver on a thread nobody waits for but the hand-over
@@ -277,7 +280,8 @@ template <int T> void go(const HcFuse a, const float* fn, const AttnOne o, const
             const float ss = norm2<QA>(raw, true); F<1> u = dv<1>(F<1>(ss), F<1>((float) QA)); const float iv = rs(u + o.eps);
             F<32> r = es::block_load<float, 32>(raw + i * 32) * iv * es::block_load<float, 32>(o.qn + i * 32);
             es::block_store<float, 32>(o.qr + t * QA + i * 32, r);
-            put_q8(r, i, b.qt + t * XW<QA>, b.qs + t * XS<QA>, b.qd + t * XD<QA>, true);
+            int8_t* qrq = o.qrq != nullptr ? o.qrq + t * QA : nullptr; float* qrd = o.qrq != nullptr ? o.qrd + t * (QA / 32) : nullptr;
+            put_q8(r, i, b.qt + t * XW<QA>, b.qs + t * XS<QA>, b.qd + t * XD<QA>, true, qrq, qrd);
         } else if (id < T * (QA / 32 + HD / 32)) {
             const int n = id - T * (QA / 32), tk = n / (HD / 32), g = n % (HD / 32); const float *kvr = o.kvr + tk * HD, *ct = cs + tk * 64;
             const float ss = norm2<HD>(kvr, true); F<1> t = dv<1>(F<1>(ss), F<1>((float) HD)); const float iv = rs(t + o.eps);
@@ -693,6 +697,39 @@ template <int T, int FF> void go2(const HcFuse a, const float* fn, const FfnOne 
 #pragma unroll
             for (int t = 0; t < T; ++t) (u ? o.su : o.sg)[t * FF + r] = (float) y[t];
         } else if (id < NE + 2 * FF + T) solve(a, b.part, id - NE - 2 * FF, (nb & 4) != 0);
+        else if (o.xq != nullptr && id < NE + 2 * FF + T + 20 * T) {
+            // (DS4_ONE_EXP) bit-exact q8k_quant(a.x -> o.xq, o.xd) in idle step-3 threads
+            const int qi = id - (NE + 2 * FF + T), qt = qi / 20, qb = qi % 20;
+            const float* xp = a.x + (size_t) qt * D + qb * 256;
+            float amax = 0.f; int at = 0;
+            for (int k = 0; k < 8; ++k) {
+                F<32> av = es::abs(es::block_load<float, 32>(xp + k * 32));
+                const float m = es::hmax<float>(av);
+                if (m > amax) {
+                    amax = m;
+                    es::simd_mask<32> eq = av == m;
+                    es::simd<uint32_t, 1> f = es::fbl<uint32_t, 1>(es::simd<uint32_t, 1>(es::pack_mask<32>(eq)));
+                    at = k * 32 + (int) (uint32_t) f[0];
+                }
+            }
+            float dv_v = 0.f;
+            if (amax > 0.f) {
+                const float mx = xp[at];
+                const float iscale = dv<1>(F<1>(-127.0f), F<1>(mx))[0];
+                dv_v = dv<1>(F<1>(1.0f), F<1>(iscale))[0];
+                for (int k = 0; k < 8; ++k) {
+                    F<32> prod = es::block_load<float, 32>(xp + k * 32) * iscale;
+                    es::simd<int, 32> qi32 = es::rnde<float, 32>(prod);
+                    es::simd<int, 32> cl = es::min<int, 32>(qi32, es::simd<int, 32>(127));
+                    es::simd<int8_t, 32> q8 = cl;
+                    es::block_store<uint32_t, 8>((uint32_t*) (o.xq + (size_t) qt * D + qb * 256 + k * 32), q8.template bit_cast_view<uint32_t>());
+                }
+            } else {
+                es::simd<uint32_t, 8> z = 0u;
+                for (int k = 0; k < 8; ++k) es::block_store<uint32_t, 8>((uint32_t*) (o.xq + (size_t) qt * D + qb * 256 + k * 32), z);
+            }
+            es::block_store<float, 8>(o.xd + (size_t) qt * 160 + qb * 8, F<8>(dv_v));
+        }
         meet(b.cnt, b.err, 6, lead, st);
         // 4: the picks, a token a thread | the shared expert's gate times up, rounded
         if ((nb & 1) != 0) {
@@ -761,6 +798,52 @@ template <int T, int FF> void go2(const HcFuse a, const float* fn, const FfnOne 
             put_q8(v, i, b.qt + t * XW<FF>, b.qs + t * XS<FF>, b.qd + t * XD<FF>, true);
         }
         meet(b.cnt, b.err, 7, lead, st);
+        // (DS4_ONE_EXP) parallel moe_win_group_par in WG 0 (48 threads, 2 barriers, disjoint SLM phases)
+        if ((int) it.get_group(0) == 0 && o.grp_ptr != nullptr) {
+            constexpr int ne = T * 8;
+            uint64_t p = 0ull;
+            if (lid < ne && (lid & 7) < KP) p = (uint64_t) o.plan[lid];
+            if (lid < ne) es::slm_scalar_store<uint64_t>((uint32_t) (lid * 8), p);
+            es::barrier();
+            int f = -1;
+            if (lid < ne && p != 0ull) {
+                f = lid;
+                for (int j = 0; j < lid; ++j) {
+                    if (es::slm_scalar_load<uint64_t>((uint32_t) (j * 8)) == p) { f = j; break; }
+                }
+            }
+            if (lid < ne) es::slm_scalar_store<int>(512u + (uint32_t) (lid * 4), f);
+            es::barrier();
+            if (lid < ne && f >= 0) {
+                int start = 0, pos = 0;
+                for (int j = 0; j < ne; ++j) {
+                    const int fj = es::slm_scalar_load<int>(512u + (uint32_t) (j * 4));
+                    if (fj >= 0 && fj < f) ++start;
+                }
+                for (int j = 0; j < lid; ++j) {
+                    if (es::slm_scalar_load<int>(512u + (uint32_t) (j * 4)) == f) ++pos;
+                }
+                o.grp_ent[start + pos] = lid;
+                if (f == lid) {
+                    int g = 0;
+                    for (int j = 0; j < lid; ++j) {
+                        if (es::slm_scalar_load<int>(512u + (uint32_t) (j * 4)) == j) ++g;
+                    }
+                    o.grp_ptr[g] = (unsigned long long) p;
+                    o.grp_start[g] = start;
+                }
+            }
+            if (lid == 0) {
+                int ng = 0, tot = 0;
+                for (int j = 0; j < ne; ++j) {
+                    const int fj = es::slm_scalar_load<int>(512u + (uint32_t) (j * 4));
+                    if (fj == j) ++ng;
+                    if (fj >= 0) ++tot;
+                }
+                o.grp_start[ng] = tot;
+                *o.n_groups = ng;
+            }
+        }
         // 5: the shared expert's last matrix
         for (int r = id; r < D; r += NT) {
             F<T> y = dot<FF, T>(o.s2, r, b.qt, b.qs, b.qd);
